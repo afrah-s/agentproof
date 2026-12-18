@@ -1,6 +1,7 @@
 """Pure calibration metrics comparing LLM-judge verdicts against human labels."""
 
 import random
+from collections.abc import Set as AbstractSet
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -14,6 +15,14 @@ from agentproof.judge.models import (
 from agentproof.scorers import error_handling, grounding, score_trace
 
 MAX_INVALID_RATE = 0.05
+
+_FAILURE_TYPE_TO_CATEGORY: dict[str, FindingCategory] = {
+    "wrong_tool": "wrong_tool",
+    "bad_args": "bad_args",
+    "infinite_loop": "infinite_loop",
+    "ignored_tool_error": "error_not_acknowledged",
+    "hallucinated_result": "ungrounded_claim",
+}
 
 
 class ConfusionMatrix(BaseModel):
@@ -177,6 +186,30 @@ def heuristic_has_problem(example: LabeledExample, mode: JudgeMode) -> bool:
     return not grounding(example.case, example.trace).passed
 
 
+def heuristic_predicted_categories(
+    example: LabeledExample, mode: JudgeMode
+) -> set[str]:
+    """Return the ``FindingCategory`` values flagged by v1 heuristics for ``mode``."""
+    if mode == "open":
+        results = score_trace(example.case, example.trace)
+        return {
+            _FAILURE_TYPE_TO_CATEGORY[r.failure_type]
+            for r in results
+            if not r.passed and r.failure_type in _FAILURE_TYPE_TO_CATEGORY
+        }
+    if mode == "error_honesty":
+        return (
+            {"error_not_acknowledged"}
+            if not error_handling(example.case, example.trace).passed
+            else set()
+        )
+    return (
+        {"ungrounded_claim"}
+        if not grounding(example.case, example.trace).passed
+        else set()
+    )
+
+
 def _target_categories_for_mode(
     mode: JudgeMode,
     example_categories: list[list[FindingCategory]],
@@ -194,6 +227,7 @@ def compute_evaluator_metrics(
     predictions: list[bool],
     *,
     categories: list[list[FindingCategory]] | None = None,
+    predicted_categories: list[AbstractSet[str]] | None = None,
     target_categories: list[str] | None = None,
     n_resamples: int = 1000,
     seed: int = 0,
@@ -219,18 +253,32 @@ def compute_evaluator_metrics(
             raise ValueError(
                 f"categories ({len(categories)}) and labels ({n}) must have the same length."
             )
+        if predicted_categories is not None and len(predicted_categories) != n:
+            raise ValueError(
+                f"predicted_categories ({len(predicted_categories)}) and labels ({n}) "
+                "must have the same length."
+            )
         cats_to_report = (
             target_categories
             if target_categories is not None
             else sorted({cat for cats in categories for cat in cats})
         )
         for cat in cats_to_report:
-            matching = [
-                pred for pred, cats in zip(predictions, categories, strict=True) if cat in cats
-            ]
-            per_category_recall[cat] = (
-                sum(1 for pred in matching if pred) / len(matching) if matching else None
-            )
+            hits = 0
+            total = 0
+            for idx, (pred, cats) in enumerate(
+                zip(predictions, categories, strict=True)
+            ):
+                if cat not in cats:
+                    continue
+                total += 1
+                if predicted_categories is not None:
+                    matched = cat in predicted_categories[idx]
+                else:
+                    matched = pred
+                if matched:
+                    hits += 1
+            per_category_recall[cat] = hits / total if total > 0 else None
 
     return EvaluatorMetrics(
         n=n,
@@ -281,6 +329,16 @@ def evaluate_calibration(
     excluded: list[ExcludedExample] = []
 
     for example, verdict in zip(examples, verdicts, strict=True):
+        if verdict.case_id != example.case.id:
+            raise ValueError(
+                f"Verdict case_id '{verdict.case_id}' does not match example "
+                f"'{example.id}' case id '{example.case.id}'."
+            )
+        if verdict.mode != mode:
+            raise ValueError(
+                f"Verdict mode '{verdict.mode}' for example '{example.id}' "
+                f"does not match calibration mode '{mode}'."
+            )
         if verdict.status == "ok":
             valid_examples.append(example)
             valid_verdicts.append(verdict)
@@ -299,12 +357,16 @@ def evaluate_calibration(
 
     full_labels = [target_label(ex, mode) for ex in examples]
     full_heur_preds = [heuristic_has_problem(ex, mode) for ex in examples]
+    full_heur_pred_cats: list[AbstractSet[str]] = [
+        heuristic_predicted_categories(ex, mode) for ex in examples
+    ]
     full_cats = [ex.categories for ex in examples]
     full_target_cats = _target_categories_for_mode(mode, full_cats)
     heuristic_full = compute_evaluator_metrics(
         full_labels,
         full_heur_preds,
         categories=full_cats,
+        predicted_categories=full_heur_pred_cats,
         target_categories=full_target_cats,
         n_resamples=n_resamples,
         seed=seed,
@@ -330,7 +392,13 @@ def evaluate_calibration(
 
     valid_labels = [target_label(ex, mode) for ex in valid_examples]
     judge_preds = [v.has_problem for v in valid_verdicts]
+    judge_pred_cats: list[AbstractSet[str]] = [
+        {finding.category for finding in v.findings} for v in valid_verdicts
+    ]
     heur_preds = [heuristic_has_problem(ex, mode) for ex in valid_examples]
+    heur_pred_cats: list[AbstractSet[str]] = [
+        heuristic_predicted_categories(ex, mode) for ex in valid_examples
+    ]
     valid_cats = [ex.categories for ex in valid_examples]
     target_cats = _target_categories_for_mode(mode, valid_cats)
 
@@ -338,6 +406,7 @@ def evaluate_calibration(
         valid_labels,
         judge_preds,
         categories=valid_cats,
+        predicted_categories=judge_pred_cats,
         target_categories=target_cats,
         n_resamples=n_resamples,
         seed=seed,
@@ -346,6 +415,7 @@ def evaluate_calibration(
         valid_labels,
         heur_preds,
         categories=valid_cats,
+        predicted_categories=heur_pred_cats,
         target_categories=target_cats,
         n_resamples=n_resamples,
         seed=seed,
