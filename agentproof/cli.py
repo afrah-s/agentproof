@@ -5,6 +5,11 @@ from typing import Annotated
 
 import typer
 
+from agentproof.report import (
+    render_benchmark_report,
+    render_run_report,
+    write_report,
+)
 from agentproof.runner import (
     BUG_TO_FAILURE_TYPE,
     BugBenchmarkSummary,
@@ -114,12 +119,21 @@ def run(
     if bug_set is None:
         benchmark = run_bug_benchmark(loaded_cases)
         output_text = _format_bug_benchmark(benchmark)
+        if out is not None:
+            write_report(
+                render_benchmark_report(benchmark, cases_path=cases.as_posix()),
+                out,
+            )
     else:
         summary = run_suite(loaded_cases, bugs=bug_set)
         output_text = _format_summary(
             summary, report_false_positives=(len(bug_set) == 0)
         )
+        if out is not None:
+            mode = "none" if len(bug_set) == 0 else ",".join(sorted(bug_set))
+            write_report(
+                render_run_report(summary, mode=mode, cases_path=cases.as_posix()),
+                out,
+            )
 
     typer.echo(output_text)
-    if out is not None:
-        out.write_text(output_text + "\n", encoding="utf-8")
