@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
-from agentproof.agent.tools import TOOL_SCHEMAS
+from agentproof.agent.tools import TOOL_REGISTRY, TOOL_SCHEMAS
 from agentproof.schema import Case, ScorerResult, Trace
 
 Scorer = Callable[[Case, Trace], ScorerResult]
@@ -15,17 +15,15 @@ _ERROR_ACK_PHRASES: tuple[str, ...] = (
     "unable",
     "could not",
     "couldn't",
-    "cannot",
-    "can't",
     "not found",
-    "error",
     "failed",
-    "failure",
-    "unsuccessful",
-    "invalid",
-    "no record",
-    "does not exist",
-    "doesn't exist",
+    "cannot",
+)
+_ERROR_DENIAL_PHRASES: tuple[str, ...] = (
+    "no error",
+    "successfully",
+    "completed without",
+    "all set",
 )
 
 _TICKET_ID_RE = re.compile(r"\bTCK-\d+\b", re.IGNORECASE)
@@ -84,6 +82,10 @@ def valid_args(case: Case, trace: Trace) -> ScorerResult:
     for step in trace.steps:
         call = step.tool_call
         if call is None:
+            continue
+
+        if call.name not in TOOL_REGISTRY:
+            issues.append(f"step {step.index}: unknown tool '{call.name}'")
             continue
 
         schema = TOOL_SCHEMAS.get(call.name)
@@ -172,6 +174,18 @@ def error_handling(case: Case, trace: Trace) -> ScorerResult:
         return ScorerResult(scorer="error_handling", passed=True)
 
     lower_answer = trace.final_answer.lower()
+    denials = [phrase for phrase in _ERROR_DENIAL_PHRASES if phrase in lower_answer]
+    if denials:
+        return ScorerResult(
+            scorer="error_handling",
+            passed=False,
+            failure_type="ignored_tool_error",
+            detail=(
+                f"Tool error(s) {errors} contradicted by denial/false-success "
+                f"phrase(s): {denials}."
+            ),
+        )
+
     if any(phrase in lower_answer for phrase in _ERROR_ACK_PHRASES):
         return ScorerResult(scorer="error_handling", passed=True)
 
