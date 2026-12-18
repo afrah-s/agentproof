@@ -1,6 +1,7 @@
 """Markdown report generation for AgentProof evaluation runs."""
 
 from pathlib import Path
+from typing import Any
 
 from agentproof.runner import BugBenchmarkSummary, RunSummary
 from agentproof.schema import CaseResult
@@ -55,18 +56,115 @@ def _render_case_results(case_results: list[CaseResult]) -> list[str]:
     return lines
 
 
-def _render_detection_table(benchmark: BugBenchmarkSummary) -> list[str]:
-    """Render the injected-bug detection Markdown table and headline summary."""
+def _render_judge_verdicts(verdicts: list[Any]) -> list[str]:
+    """Render a per-case table of advisory LLM-judge verdicts."""
     lines = [
-        "| bug | expected failure_type | caught? | cases flagged |",
-        "| --- | --- | --- | --- |",
+        "| case_id | status | has_problem | categories | detail |",
+        "| --- | --- | --- | --- | --- |",
     ]
-    for det in benchmark.detections:
-        caught_label = "yes" if det.caught else "no"
+    for verdict in verdicts:
+        safe_id = _escape_cell(verdict.case_id)
+        safe_status = _escape_cell(verdict.status)
+        if verdict.status == "ok":
+            has_prob = "yes" if verdict.has_problem else "no"
+            cats = _escape_cell(
+                ", ".join(sorted({f.category for f in verdict.findings})) or "none"
+            )
+            detail = _escape_cell(
+                "; ".join(f"{f.category}: {f.explanation}" for f in verdict.findings) or "-"
+            )
+        else:
+            has_prob = "n/a"
+            cats = "-"
+            detail = _escape_cell(verdict.detail or "-")
         lines.append(
-            f"| {_escape_cell(det.bug)} | {_escape_cell(det.expected_failure_type)} | "
-            f"{caught_label} | {det.flagged_cases}/{det.total_cases} |"
+            f"| {safe_id} | {safe_status} | {has_prob} | {cats} | {detail} |"
         )
+    return lines
+
+
+def _render_judge_section(judge_summary: Any) -> list[str]:
+    """Render the advisory LLM-judge section for a single evaluation run."""
+    lines = [
+        "## LLM judge (advisory)",
+        "",
+        "| metric | value |",
+        "| --- | --- |",
+        f"| Mode | `{_escape_cell(judge_summary.mode)}` |",
+        f"| Model | `{_escape_cell(judge_summary.model)}` |",
+        f"| Prompt version | `{_escape_cell(judge_summary.prompt_version)}` |",
+        f"| Flagged | {judge_summary.flagged_cases}/{judge_summary.total_cases} |",
+        f"| Valid verdicts | {judge_summary.valid_count} |",
+        f"| Invalid verdicts | {judge_summary.invalid_count} |",
+        f"| Error verdicts | {judge_summary.error_count} |",
+        "",
+    ]
+    lines.extend(_render_judge_verdicts(judge_summary.verdicts))
+    return lines
+
+
+def _render_judge_benchmark_section(judge_benchmark: Any) -> list[str]:
+    """Render the advisory LLM-judge section for a full bug benchmark."""
+    base = judge_benchmark.baseline
+    lines = [
+        "## LLM judge (advisory)",
+        "",
+        "| metric | value |",
+        "| --- | --- |",
+        f"| Mode | `{_escape_cell(judge_benchmark.mode)}` |",
+        f"| Model | `{_escape_cell(judge_benchmark.model)}` |",
+        f"| Prompt version | `{_escape_cell(judge_benchmark.prompt_version)}` |",
+        f"| Baseline flagged | {base.flagged_cases}/{base.total_cases} |",
+        f"| Baseline valid | {base.valid_count} |",
+        f"| Baseline invalid | {base.invalid_count} |",
+        f"| Baseline error | {base.error_count} |",
+        "",
+        "### Judge Summary by Injected Bug",
+        "",
+        "| bug | flagged | valid | invalid | error |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for bug, summary in judge_benchmark.by_bug.items():
+        lines.append(
+            f"| {_escape_cell(bug)} | {summary.flagged_cases}/{summary.total_cases} | "
+            f"{summary.valid_count} | {summary.invalid_count} | {summary.error_count} |"
+        )
+    lines.extend(["", "### Baseline Verdicts", ""])
+    lines.extend(_render_judge_verdicts(base.verdicts))
+    return lines
+
+
+def _render_detection_table(
+    benchmark: BugBenchmarkSummary,
+    judge_benchmark: Any = None,
+) -> list[str]:
+    """Render the injected-bug detection Markdown table and headline summary."""
+    if judge_benchmark is None:
+        lines = [
+            "| bug | expected failure_type | caught? | cases flagged |",
+            "| --- | --- | --- | --- |",
+        ]
+        for det in benchmark.detections:
+            caught_label = "yes" if det.caught else "no"
+            lines.append(
+                f"| {_escape_cell(det.bug)} | {_escape_cell(det.expected_failure_type)} | "
+                f"{caught_label} | {det.flagged_cases}/{det.total_cases} |"
+            )
+    else:
+        lines = [
+            "| bug | expected failure_type | caught? | cases flagged | judge flagged |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+        for det in benchmark.detections:
+            caught_label = "yes" if det.caught else "no"
+            j_sum = judge_benchmark.by_bug.get(det.bug)
+            judge_cell = (
+                f"{j_sum.flagged_cases}/{j_sum.total_cases}" if j_sum is not None else "n/a"
+            )
+            lines.append(
+                f"| {_escape_cell(det.bug)} | {_escape_cell(det.expected_failure_type)} | "
+                f"{caught_label} | {det.flagged_cases}/{det.total_cases} | {judge_cell} |"
+            )
     lines.extend(
         [
             "",
@@ -81,6 +179,7 @@ def render_run_report(
     *,
     mode: str = "none",
     cases_path: str = "data/cases.jsonl",
+    judge_summary: Any = None,
 ) -> str:
     """Render a Markdown report for a single evaluation run."""
     failed_cases = summary.total_cases - summary.passed_cases
@@ -117,6 +216,9 @@ def render_run_report(
             f"Not run in `{safe_mode}` mode. Re-run with `--bugs all` to populate this table.",
         ]
     )
+    if judge_summary is not None:
+        lines.extend([""])
+        lines.extend(_render_judge_section(judge_summary))
     return "\n".join(lines) + "\n"
 
 
@@ -124,6 +226,7 @@ def render_benchmark_report(
     benchmark: BugBenchmarkSummary,
     *,
     cases_path: str = "data/cases.jsonl",
+    judge_benchmark: Any = None,
 ) -> str:
     """Render a Markdown report covering the clean baseline and all injected bugs."""
     baseline = benchmark.baseline
@@ -145,7 +248,7 @@ def render_benchmark_report(
         "## Injected-Bug Detection",
         "",
     ]
-    lines.extend(_render_detection_table(benchmark))
+    lines.extend(_render_detection_table(benchmark, judge_benchmark=judge_benchmark))
 
     lines.extend(["", "## Failure Counts by Type (Baseline)", ""])
     lines.extend(_render_failure_counts(baseline.failure_counts))
@@ -169,6 +272,10 @@ def render_benchmark_report(
         lines.extend(_render_failure_counts(run.failure_counts))
         lines.extend(["", "#### Per-Case Results", ""])
         lines.extend(_render_case_results(run.case_results))
+        lines.append("")
+
+    if judge_benchmark is not None:
+        lines.extend(_render_judge_benchmark_section(judge_benchmark))
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"

@@ -1,7 +1,7 @@
 """Typer CLI for running AgentProof evaluation suites."""
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
@@ -18,6 +18,8 @@ from agentproof.runner import (
     run_bug_benchmark,
     run_suite,
 )
+
+JUDGE_MODES: tuple[str, ...] = ("open", "error_honesty", "grounding")
 
 app = typer.Typer(
     help="Framework-agnostic trajectory evaluation toolkit for tool-using AI agents.",
@@ -48,6 +50,27 @@ def _parse_bugs(bugs: str) -> set[str] | None:
     return keys
 
 
+def _parse_judge_mode(judge: str) -> str | None:
+    """Parse ``--judge`` into a validated judge mode string, or ``None`` for ``off``."""
+    raw = judge.strip().lower()
+    if raw == "off" or not raw:
+        return None
+    if raw not in JUDGE_MODES:
+        valid = ", ".join(JUDGE_MODES)
+        raise typer.BadParameter(
+            f"Unknown judge mode: '{judge}'. Valid modes: off, {valid}."
+        )
+    return raw
+
+
+def _build_judge_client(model: str | None) -> Any:
+    """Construct the live judge provider client (implemented in M5)."""
+    target = f" for model '{model}'" if model else ""
+    raise RuntimeError(
+        f"No live judge provider is configured yet{target} (scheduled for M5)."
+    )
+
+
 def _format_summary(summary: RunSummary, report_false_positives: bool) -> str:
     """Format a concise summary of pass rate, optional false positives, and failures."""
     lines = [
@@ -66,27 +89,66 @@ def _format_summary(summary: RunSummary, report_false_positives: bool) -> str:
     return "\n".join(lines)
 
 
-def _format_bug_benchmark(benchmark: BugBenchmarkSummary) -> str:
+def _format_judge_summary_line(judge_summary: Any) -> str:
+    """Format a compact advisory summary line for CLI stdout."""
+    return (
+        f"LLM judge (advisory): mode={judge_summary.mode}, "
+        f"model={judge_summary.model}, "
+        f"prompt_version={judge_summary.prompt_version}, "
+        f"flagged={judge_summary.flagged_cases}/{judge_summary.total_cases}, "
+        f"invalid={judge_summary.invalid_count}, "
+        f"error={judge_summary.error_count}"
+    )
+
+
+def _format_bug_benchmark(
+    benchmark: BugBenchmarkSummary,
+    judge_benchmark: Any = None,
+) -> str:
     """Format the baseline false-positive check and injected-bug detection table."""
     lines = [
         f"False positives (--bugs none): "
         f"{benchmark.false_positives}/{benchmark.baseline.total_cases}",
         "",
-        "| bug | expected failure_type | caught? | cases flagged |",
-        "| --- | --- | --- | --- |",
     ]
-    for det in benchmark.detections:
-        caught_label = "yes" if det.caught else "no"
-        lines.append(
-            f"| {det.bug} | {det.expected_failure_type} | {caught_label} | "
-            f"{det.flagged_cases}/{det.total_cases} |"
+    if judge_benchmark is None:
+        lines.extend(
+            [
+                "| bug | expected failure_type | caught? | cases flagged |",
+                "| --- | --- | --- | --- |",
+            ]
         )
+        for det in benchmark.detections:
+            caught_label = "yes" if det.caught else "no"
+            lines.append(
+                f"| {det.bug} | {det.expected_failure_type} | {caught_label} | "
+                f"{det.flagged_cases}/{det.total_cases} |"
+            )
+    else:
+        lines.extend(
+            [
+                "| bug | expected failure_type | caught? | cases flagged | judge flagged |",
+                "| --- | --- | --- | --- | --- |",
+            ]
+        )
+        for det in benchmark.detections:
+            caught_label = "yes" if det.caught else "no"
+            j_sum = judge_benchmark.by_bug.get(det.bug)
+            judge_cell = (
+                f"{j_sum.flagged_cases}/{j_sum.total_cases}" if j_sum is not None else "n/a"
+            )
+            lines.append(
+                f"| {det.bug} | {det.expected_failure_type} | {caught_label} | "
+                f"{det.flagged_cases}/{det.total_cases} | {judge_cell} |"
+            )
     lines.extend(
         [
             "",
             f"Caught {benchmark.caught_count} of {benchmark.total_bugs} injected failures",
         ]
     )
+    if judge_benchmark is not None:
+        lines.extend(["", _format_judge_summary_line(judge_benchmark.baseline)])
     return "\n".join(lines)
 
 
@@ -107,32 +169,114 @@ def run(
         Path | None,
         typer.Option("--out", help="Optional path to write the run summary."),
     ] = None,
+    judge: Annotated[
+        str,
+        typer.Option(
+            "--judge",
+            help="Advisory LLM judge mode: off, open, error_honesty, or grounding.",
+        ),
+    ] = "off",
+    judge_model: Annotated[
+        str | None,
+        typer.Option(
+            "--judge-model",
+            help="Model identifier for the advisory LLM judge.",
+        ),
+    ] = None,
+    no_cache: Annotated[
+        bool,
+        typer.Option(
+            "--no-cache",
+            help="Disable reading and writing the judge response cache.",
+        ),
+    ] = False,
 ) -> None:
     """Run the helpdesk agent on the dataset and report trajectory scorer results."""
     bug_set = _parse_bugs(bugs)
+    judge_mode = _parse_judge_mode(judge)
     try:
         loaded_cases = load_cases(cases)
     except (FileNotFoundError, ValueError) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
+    if judge_mode is None:
+        if bug_set is None:
+            benchmark = run_bug_benchmark(loaded_cases)
+            output_text = _format_bug_benchmark(benchmark)
+            if out is not None:
+                write_report(
+                    render_benchmark_report(benchmark, cases_path=cases.as_posix()),
+                    out,
+                )
+        else:
+            summary = run_suite(loaded_cases, bugs=bug_set)
+            output_text = _format_summary(
+                summary, report_false_positives=(len(bug_set) == 0)
+            )
+            if out is not None:
+                mode = "none" if len(bug_set) == 0 else ",".join(sorted(bug_set))
+                write_report(
+                    render_run_report(summary, mode=mode, cases_path=cases.as_posix()),
+                    out,
+                )
+        typer.echo(output_text)
+        return
+
+    # Lazy import so v1 runs never touch agentproof.judge.
+    from agentproof.judge.eval_run import (
+        run_bug_benchmark_with_judge,
+        run_suite_with_judge,
+    )
+
+    try:
+        client = _build_judge_client(judge_model)
+    except RuntimeError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    use_cache = not no_cache
     if bug_set is None:
-        benchmark = run_bug_benchmark(loaded_cases)
-        output_text = _format_bug_benchmark(benchmark)
+        benchmark, judge_benchmark = run_bug_benchmark_with_judge(
+            loaded_cases,
+            mode=judge_mode,  # type: ignore[arg-type]
+            client=client,
+            model=judge_model,
+            use_cache=use_cache,
+        )
+        output_text = _format_bug_benchmark(benchmark, judge_benchmark=judge_benchmark)
         if out is not None:
             write_report(
-                render_benchmark_report(benchmark, cases_path=cases.as_posix()),
+                render_benchmark_report(
+                    benchmark,
+                    cases_path=cases.as_posix(),
+                    judge_benchmark=judge_benchmark,
+                ),
                 out,
             )
     else:
-        summary = run_suite(loaded_cases, bugs=bug_set)
-        output_text = _format_summary(
-            summary, report_false_positives=(len(bug_set) == 0)
+        summary, judge_summary = run_suite_with_judge(
+            loaded_cases,
+            bugs=bug_set,
+            mode=judge_mode,  # type: ignore[arg-type]
+            client=client,
+            model=judge_model,
+            use_cache=use_cache,
+        )
+        output_text = (
+            _format_summary(summary, report_false_positives=(len(bug_set) == 0))
+            + "\n"
+            + _format_judge_summary_line(judge_summary)
         )
         if out is not None:
             mode = "none" if len(bug_set) == 0 else ",".join(sorted(bug_set))
             write_report(
-                render_run_report(summary, mode=mode, cases_path=cases.as_posix()),
+                render_run_report(
+                    summary,
+                    mode=mode,
+                    cases_path=cases.as_posix(),
+                    judge_summary=judge_summary,
+                ),
                 out,
             )
 
