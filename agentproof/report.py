@@ -281,6 +281,145 @@ def render_benchmark_report(
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _fmt_ratio(value: float | None) -> str:
+    """Format a ratio in [0, 1] as a fixed-precision string, or ``N/A``."""
+    return "N/A" if value is None else f"{value:.3f}"
+
+
+def _fmt_ci(ci: tuple[float, float] | None) -> str:
+    """Format a bootstrap confidence interval tuple, or ``N/A``."""
+    return "N/A" if ci is None else f"[{ci[0]:.3f}, {ci[1]:.3f}]"
+
+
+def _fmt_pct(value: float | None) -> str:
+    """Format a fraction as a percentage string, or ``N/A``."""
+    return "N/A" if value is None else f"{value * 100:.1f}%"
+
+
+def render_calibration_report(
+    calibration: Any,
+    *,
+    model: str,
+    prompt_version: str,
+    labels_path: str = "data/judge_labels.jsonl",
+    split: str = "test",
+) -> str:
+    """Render a Markdown calibration report comparing judge vs v1 heuristics."""
+    safe_labels = _escape_cell(labels_path)
+    safe_split = _escape_cell(split)
+    safe_mode = _escape_cell(calibration.mode)
+    safe_model = _escape_cell(model)
+    safe_version = _escape_cell(prompt_version)
+
+    j = calibration.judge_metrics
+    h = calibration.heuristic_metrics
+    hf = calibration.heuristic_full_split_metrics
+
+    status_text = (
+        _escape_cell(calibration.failure_reason or "FAILED")
+        if calibration.failed
+        else "PASS"
+    )
+
+    headline = (
+        f"**Judge vs human: kappa = {_fmt_ratio(j.kappa)} on the {safe_split} split "
+        f"(n = {calibration.valid_n}). Heuristic scorers vs human: "
+        f"kappa = {_fmt_ratio(h.kappa)}.**"
+    )
+
+    lines = [
+        "# AgentProof Calibration Report",
+        "",
+        headline,
+        "",
+        "## Summary",
+        "",
+        "| metric | value |",
+        "| --- | --- |",
+        f"| Status | {status_text} |",
+        f"| Labels | `{safe_labels}` |",
+        f"| Split | `{safe_split}` |",
+        f"| Mode | `{safe_mode}` |",
+        f"| Model | `{safe_model}` |",
+        f"| Prompt version | `{safe_version}` |",
+        f"| Total examples (n) | {calibration.total_n} |",
+        f"| Valid verdicts | {calibration.valid_n} |",
+        f"| Excluded (invalid/error) | {calibration.excluded_n} |",
+        f"| Invalid rate | {_fmt_pct(calibration.invalid_rate)} |",
+        "",
+        "## Judge vs Heuristic Baseline",
+        "",
+        "| metric | judge (valid set) | heuristic (valid set) | heuristic (full split ref) |",
+        "| --- | --- | --- | --- |",
+        f"| n | {j.n} | {h.n} | {hf.n if hf is not None else 'N/A'} |",
+        f"| TP | {j.confusion.tp} | {h.confusion.tp} | {hf.confusion.tp if hf is not None else 'N/A'} |",
+        f"| FP | {j.confusion.fp} | {h.confusion.fp} | {hf.confusion.fp if hf is not None else 'N/A'} |",
+        f"| FN | {j.confusion.fn} | {h.confusion.fn} | {hf.confusion.fn if hf is not None else 'N/A'} |",
+        f"| TN | {j.confusion.tn} | {h.confusion.tn} | {hf.confusion.tn if hf is not None else 'N/A'} |",
+        f"| Accuracy | {_fmt_ratio(j.accuracy)} | {_fmt_ratio(h.accuracy)} | {_fmt_ratio(hf.accuracy) if hf is not None else 'N/A'} |",
+        f"| Precision | {_fmt_ratio(j.precision)} | {_fmt_ratio(h.precision)} | {_fmt_ratio(hf.precision) if hf is not None else 'N/A'} |",
+        f"| Recall | {_fmt_ratio(j.recall)} | {_fmt_ratio(h.recall)} | {_fmt_ratio(hf.recall) if hf is not None else 'N/A'} |",
+        f"| Cohen's kappa | {_fmt_ratio(j.kappa)} | {_fmt_ratio(h.kappa)} | {_fmt_ratio(hf.kappa) if hf is not None else 'N/A'} |",
+        f"| 95% bootstrap CI | {_fmt_ci(j.kappa_ci)} | {_fmt_ci(h.kappa_ci)} | {_fmt_ci(hf.kappa_ci) if hf is not None else 'N/A'} |",
+        f"| Bootstrap skipped (degenerate) | {j.kappa_bootstrap_skipped} | {h.kappa_bootstrap_skipped} | {hf.kappa_bootstrap_skipped if hf is not None else 'N/A'} |",
+        "",
+        "## Per-Category Recall",
+        "",
+    ]
+
+    all_cats = sorted(
+        set(j.per_category_recall)
+        | set(h.per_category_recall)
+        | (set(hf.per_category_recall) if hf is not None else set())
+    )
+    lines.extend(
+        [
+            "| category | judge recall | heuristic recall | heuristic (full split ref) |",
+            "| --- | --- | --- | --- |",
+        ]
+    )
+    if not all_cats:
+        lines.append("| none | N/A | N/A | N/A |")
+    else:
+        for cat in all_cats:
+            j_rec = _fmt_ratio(j.per_category_recall.get(cat))
+            h_rec = _fmt_ratio(h.per_category_recall.get(cat))
+            hf_rec = (
+                _fmt_ratio(hf.per_category_recall.get(cat))
+                if hf is not None
+                else "N/A"
+            )
+            lines.append(f"| {_escape_cell(cat)} | {j_rec} | {h_rec} | {hf_rec} |")
+
+    lines.extend(["", "## Excluded Examples", ""])
+    if not calibration.excluded:
+        lines.append("none")
+    else:
+        lines.extend(
+            [
+                "| example_id | status | detail |",
+                "| --- | --- | --- |",
+            ]
+        )
+        for ex in calibration.excluded:
+            lines.append(
+                f"| {_escape_cell(ex.example_id)} | {_escape_cell(ex.status)} | "
+                f"{_escape_cell(ex.detail or '-')} |"
+            )
+
+    lines.extend(
+        [
+            "",
+            "## Kappa Interpretation",
+            "",
+            "- `>= 0.60`: acceptable to use as an advisory signal",
+            "- `0.40 to 0.60`: moderate; use with caution and disclose",
+            "- `< 0.40`: do not enable; improve the rubric first",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
 def write_report(content: str, path: Path) -> None:
     """Write a rendered Markdown report to ``path``, creating parent dirs if needed."""
     path.parent.mkdir(parents=True, exist_ok=True)

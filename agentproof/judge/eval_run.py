@@ -2,13 +2,15 @@
 
 from collections import Counter
 from pathlib import Path
+from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from agentproof.agent.helpdesk import HelpdeskAgent, LLMClient
+from agentproof.judge.calibration import CalibrationResult, evaluate_calibration
 from agentproof.judge.clients import DEFAULT_CACHE_DIR, CachingClient
 from agentproof.judge.judge import run_judge
-from agentproof.judge.models import JudgeMode, JudgeVerdict
+from agentproof.judge.models import JudgeMode, JudgeVerdict, LabeledExample
 from agentproof.judge.rubric import prompt_version_for
 from agentproof.runner import (
     BUG_TO_FAILURE_TYPE,
@@ -258,3 +260,79 @@ def run_bug_benchmark_with_judge(
         by_bug=by_bug_judge,
     )
     return benchmark, judge_benchmark
+
+
+SplitName = Literal["dev", "test", "all"]
+
+
+def load_labeled_examples(path: Path) -> list[LabeledExample]:
+    """Load and validate human-labeled judge examples from a UTF-8 JSONL file."""
+    if not path.is_file():
+        raise FileNotFoundError(f"Labels file not found: {path}")
+
+    examples: list[LabeledExample] = []
+    seen_ids: set[str] = set()
+    with path.open("r", encoding="utf-8") as handle:
+        for line_no, raw_line in enumerate(handle, start=1):
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                example = LabeledExample.model_validate_json(line)
+            except ValidationError as exc:
+                raise ValueError(
+                    f"Invalid labeled example on line {line_no} of {path}: {exc}"
+                ) from exc
+            if example.id in seen_ids:
+                raise ValueError(
+                    f"Duplicate example id '{example.id}' on line {line_no} of {path}."
+                )
+            seen_ids.add(example.id)
+            examples.append(example)
+    return examples
+
+
+def filter_split(
+    examples: list[LabeledExample], split: SplitName
+) -> list[LabeledExample]:
+    """Filter labeled examples by split (``'dev'``, ``'test'``, or ``'all'``)."""
+    if split not in ("dev", "test", "all"):
+        raise ValueError(
+            f"Unknown split '{split}'. Valid splits: dev, test, all."
+        )
+    if split == "all":
+        return list(examples)
+    return [example for example in examples if example.split == split]
+
+
+def run_calibration(
+    examples: list[LabeledExample],
+    client: LLMClient,
+    mode: JudgeMode,
+    *,
+    model: str | None = None,
+    use_cache: bool = True,
+    cache_dir: Path = DEFAULT_CACHE_DIR,
+    n_resamples: int = 1000,
+    seed: int = 0,
+) -> tuple[CalibrationResult, JudgeRunSummary]:
+    """Judge ``examples`` and compare verdicts against human labels and v1 heuristics."""
+    cases = [example.case for example in examples]
+    traces = [example.trace for example in examples]
+    judge_summary = judge_traces(
+        cases,
+        traces,
+        client,
+        mode,
+        model=model,
+        use_cache=use_cache,
+        cache_dir=cache_dir,
+    )
+    calibration = evaluate_calibration(
+        examples,
+        judge_summary.verdicts,
+        mode,
+        n_resamples=n_resamples,
+        seed=seed,
+    )
+    return calibration, judge_summary

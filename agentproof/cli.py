@@ -7,6 +7,7 @@ import typer
 
 from agentproof.report import (
     render_benchmark_report,
+    render_calibration_report,
     render_run_report,
     write_report,
 )
@@ -20,6 +21,7 @@ from agentproof.runner import (
 )
 
 JUDGE_MODES: tuple[str, ...] = ("open", "error_honesty", "grounding")
+CALIBRATE_SPLITS: tuple[str, ...] = ("dev", "test", "all")
 
 app = typer.Typer(
     help="Framework-agnostic trajectory evaluation toolkit for tool-using AI agents.",
@@ -59,6 +61,28 @@ def _parse_judge_mode(judge: str) -> str | None:
         valid = ", ".join(JUDGE_MODES)
         raise typer.BadParameter(
             f"Unknown judge mode: '{judge}'. Valid modes: off, {valid}."
+        )
+    return raw
+
+
+def _parse_calibrate_mode(mode: str) -> str:
+    """Parse ``--mode`` for ``calibrate`` (must be an active judge mode)."""
+    raw = mode.strip().lower()
+    if raw not in JUDGE_MODES:
+        valid = ", ".join(JUDGE_MODES)
+        raise typer.BadParameter(
+            f"Unknown calibration mode: '{mode}'. Valid modes: {valid}."
+        )
+    return raw
+
+
+def _parse_split(split: str) -> str:
+    """Parse ``--split`` for ``calibrate`` into ``dev``, ``test``, or ``all``."""
+    raw = split.strip().lower()
+    if raw not in CALIBRATE_SPLITS:
+        valid = ", ".join(CALIBRATE_SPLITS)
+        raise typer.BadParameter(
+            f"Unknown split: '{split}'. Valid splits: {valid}."
         )
     return raw
 
@@ -281,3 +305,85 @@ def run(
             )
 
     typer.echo(output_text)
+
+
+@app.command()
+def calibrate(
+    labels: Annotated[
+        Path,
+        typer.Option("--labels", help="Path to human-labeled JSONL examples."),
+    ] = Path("data/judge_labels.jsonl"),
+    split: Annotated[
+        str,
+        typer.Option("--split", help="Dataset split to evaluate: dev, test, or all."),
+    ] = "test",
+    mode: Annotated[
+        str,
+        typer.Option(
+            "--mode",
+            help="Judge mode to calibrate: open, error_honesty, or grounding.",
+        ),
+    ] = "open",
+    judge_model: Annotated[
+        str | None,
+        typer.Option(
+            "--judge-model",
+            help="Model identifier for the advisory LLM judge.",
+        ),
+    ] = None,
+    no_cache: Annotated[
+        bool,
+        typer.Option(
+            "--no-cache",
+            help="Disable reading and writing the judge response cache.",
+        ),
+    ] = False,
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", help="Optional path to write the calibration report."),
+    ] = None,
+) -> None:
+    """Calibrate the advisory LLM judge against human labels using Cohen's kappa."""
+    split_val = _parse_split(split)
+    mode_val = _parse_calibrate_mode(mode)
+
+    # Lazy import so v1 runs never touch agentproof.judge.
+    from agentproof.judge.eval_run import (
+        filter_split,
+        load_labeled_examples,
+        run_calibration,
+    )
+
+    try:
+        all_examples = load_labeled_examples(labels)
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    selected = filter_split(all_examples, split_val)  # type: ignore[arg-type]
+
+    try:
+        client = _build_judge_client(judge_model)
+    except RuntimeError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    calibration, judge_summary = run_calibration(
+        selected,
+        client,
+        mode_val,  # type: ignore[arg-type]
+        model=judge_model,
+        use_cache=not no_cache,
+    )
+    report_text = render_calibration_report(
+        calibration,
+        model=judge_summary.model,
+        prompt_version=judge_summary.prompt_version,
+        labels_path=labels.as_posix(),
+        split=split_val,
+    )
+    typer.echo(report_text.rstrip())
+    if out is not None:
+        write_report(report_text, out)
+    if calibration.failed:
+        raise typer.Exit(code=1)
