@@ -18,5 +18,6 @@ dist/
 
 # outputs and OS
 report.md
+.agentproof_cache/
 .DS_Store
 Thumbs.db
