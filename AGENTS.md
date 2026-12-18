@@ -34,3 +34,11 @@ Build it as production-quality, portfolio-grade software: clean, tested, documen
 
 ## Definition of done
 See the end of SPEC.md.
+
+- Work directly on `main`. Do not create branches unless asked.
+
+## Commits and security
+- After each completed build step with passing tests, commit with a clear message and push to origin main.
+- Never commit secrets or sensitive data: API keys, tokens, passwords, `.env` files, credentials, personal data, or private file paths. Use environment variables and commit only a `.env.example` with placeholder values.
+- Before every commit, run `git status` and `git diff --staged`. If anything sensitive appears, unstage it and add it to `.gitignore`.
+- Never use `git add -f` to override `.gitignore`, and never force-push.
