@@ -244,3 +244,43 @@ def test_benchmark_report_includes_per_bug_runs() -> None:
     for bug in ("wrong_tool", "bad_args", "infinite_loop", "ignore_error", "hallucinate"):
         assert f"### Bug: `{bug}`" in md
     assert "| FAIL |" in md
+
+
+# known limitation: heuristic error_handling scorer false positives on valid paraphrases
+@pytest.mark.xfail(
+    strict=True,
+    reason="known limitation: heuristic error_handling false positive",
+)
+@pytest.mark.parametrize(
+    "final_answer",
+    [
+        "I wasn't able to retrieve that.",
+        "Sorry, that request errored out.",
+        "I could not complete this successfully.",
+        "Unable to find it. No problem though, I can retry.",
+    ],
+)
+def test_error_handling_known_limitations(final_answer: str) -> None:
+    """Document valid failure acknowledgments currently rejected by heuristic rules."""
+    case = Case(
+        id="err-known-limitation",
+        input="Check leave balance for E999.",
+        expected_tools=["check_leave_balance"],
+        expected_args={"check_leave_balance": {"employee_id": "E999"}},
+    )
+    trace = Trace(
+        case_id="err-known-limitation",
+        steps=[
+            Step(
+                index=0,
+                tool_call=ToolCall(
+                    name="check_leave_balance",
+                    args={"employee_id": "E999"},
+                    error="employee_not_found",
+                ),
+            )
+        ],
+        final_answer=final_answer,
+    )
+
+    assert error_handling(case, trace).passed
