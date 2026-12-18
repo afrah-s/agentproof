@@ -88,6 +88,7 @@ Actual output on the 19-case dataset (`data/cases.jsonl`: 5 policy lookups, 4 le
 - **Synthetic bugs:** The 5 injected bugs are intentionally simple and obvious (e.g., swapping `create_ticket` for `lookup_policy`, setting `employee_id=123`, repeating the first call to the step cap, fabricating a fixed ticket ID `TCK-9999` and `42 days`). Catching 5 of 5 confirms that the detectors fire as designed—not that they catch every subtle real-world agent failure.
 - **Heuristic scorers:** The scorers rely on deterministic string matching, regex extraction, and exact tool-order comparison. On freer-form LLM responses, valid paraphrases of error acknowledgments could trigger false positives, while subtly misleading statements or ungrounded claims without numbers/ticket IDs can slip past `grounding`.
 - **Single mock domain:** Evaluation currently runs against a rule-based helpdesk agent (`HelpdeskAgent`) and 3 offline mock tools; an `LLMClient` protocol stub is in place for future real-model adapters.
+- Honest failure messages that contain words like 'successfully' or 'no problem' can be wrongly flagged. The LLM-judge scorer on the roadmap is meant to fix this.
 
 ## Roadmap
 
