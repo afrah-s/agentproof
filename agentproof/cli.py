@@ -158,7 +158,7 @@ def _format_summary(summary: RunSummary, report_false_positives: bool) -> str:
 
 def _format_judge_summary_line(judge_summary: Any) -> str:
     """Format a compact advisory summary line for CLI stdout."""
-    return (
+    line = (
         f"LLM judge (advisory): mode={judge_summary.mode}, "
         f"model={judge_summary.model}, "
         f"prompt_version={judge_summary.prompt_version}, "
@@ -166,6 +166,13 @@ def _format_judge_summary_line(judge_summary: Any) -> str:
         f"invalid={judge_summary.invalid_count}, "
         f"error={judge_summary.error_count}"
     )
+    if judge_summary.error_count > 0:
+        for verdict in judge_summary.verdicts:
+            if verdict.status == "error" and verdict.detail:
+                first_err = " ".join(verdict.detail.splitlines()).strip()
+                line = f"{line}; first_error={first_err}"
+                break
+    return line
 
 
 def _format_bug_benchmark(

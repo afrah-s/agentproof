@@ -24,9 +24,29 @@ DEFAULT_MAX_ATTEMPTS = 5
 DEFAULT_BASE_BACKOFF = 1.0
 DEFAULT_MAX_BACKOFF = 30.0
 DEFAULT_TIMEOUT = 60.0
+DEFAULT_GEMINI_MIN_DELAY = 12.0
+DEFAULT_OPENAI_MIN_DELAY = 0.2
 
-_OPENAI_REASONING_RE = re.compile(r"^(?:o[134](?:$|[-.])|gpt-5(?:$|[-.]))", re.IGNORECASE)
+_OPENAI_REASONING_RE = re.compile(r"^(?:o[134](?:$|[-.])|gpt-[56](?:$|[-.]))", re.IGNORECASE)
 _INLINE_COMMENT_RE = re.compile(r"\s+#")
+_DAILY_QUOTA_MARKERS: tuple[str, ...] = (
+    "per day",
+    "daily quota",
+    "requests per day",
+    "per_day",
+)
+_UNSUPPORTED_PARAM_MARKERS: tuple[str, ...] = (
+    "unsupported parameter",
+    "unsupported value",
+    "not supported",
+    "does not support",
+    "unknown parameter",
+)
+_DROPPABLE_OPENAI_PARAMS: tuple[str, ...] = (
+    "temperature",
+    "reasoning_effort",
+    "response_format",
+)
 
 
 def make_cache_key(
@@ -257,6 +277,25 @@ def _is_retryable_status(status: int) -> bool:
     return status == 429 or 500 <= status <= 599
 
 
+def _is_daily_quota_error(status: int, body: str) -> bool:
+    """Return True when an HTTP 429 body indicates daily quota exhaustion."""
+    if status != 429:
+        return False
+    lower = body.lower()
+    return any(marker in lower for marker in _DAILY_QUOTA_MARKERS)
+
+
+def _extract_unsupported_param(error_text: str, payload: dict[str, Any]) -> str | None:
+    """Return a droppable OpenAI payload key named in a 400 unsupported-parameter error."""
+    lower = error_text.lower()
+    if not any(marker in lower for marker in _UNSUPPORTED_PARAM_MARKERS):
+        return None
+    for param in _DROPPABLE_OPENAI_PARAMS:
+        if param in payload and re.search(rf"\b{re.escape(param)}\b", lower):
+            return param
+    return None
+
+
 def _post_json_with_retry(
     *,
     provider: str,
@@ -293,6 +332,10 @@ def _post_json_with_retry(
             except Exception:  # noqa: BLE001 — preserve redacted HTTP failure
                 err_body = ""
             safe_body = redact_secret(err_body.strip()[:500], api_key)
+            if _is_daily_quota_error(status, safe_body):
+                raise RuntimeError(
+                    f"{provider} HTTP 429 (daily quota exhausted): {safe_body}"
+                ) from None
             if _is_retryable_status(status) and attempt < max_attempts:
                 delay = _compute_backoff_delay(
                     attempt,
@@ -345,8 +388,8 @@ def _gemini_thinking_config(model: str) -> dict[str, Any] | None:
     """Return the lowest supported Gemini thinkingConfig for ``model``, if applicable."""
     lower = model.strip().lower()
     if lower.startswith("gemini-3"):
-        # Gemini 3 Pro supports low/high; Flash and other 3.x support minimal.
-        return {"thinkingLevel": "low" if "pro" in lower else "minimal"}
+        # Use "low" across Gemini 3 models because models like gemini-3.8-flash reject "minimal".
+        return {"thinkingLevel": "low"}
     if lower.startswith("gemini-2.5-pro"):
         # Gemini 2.5 Pro cannot disable thinking completely; 128 is the minimum budget.
         return {"thinkingBudget": 128}
@@ -374,13 +417,17 @@ class GeminiClient:
         base_backoff: float = DEFAULT_BASE_BACKOFF,
         max_backoff: float = DEFAULT_MAX_BACKOFF,
         timeout: float = DEFAULT_TIMEOUT,
+        min_delay: float = DEFAULT_GEMINI_MIN_DELAY,
         urlopen_fn: Callable[..., Any] | None = None,
         sleep_fn: Callable[[float], None] | None = None,
+        clock_fn: Callable[[], float] | None = None,
         rng: random.Random | None = None,
     ) -> None:
         """Initialize the Gemini REST client reading ``GEMINI_API_KEY`` safely."""
         if max_attempts < 1:
             raise ValueError(f"max_attempts must be >= 1, got {max_attempts}.")
+        if min_delay < 0:
+            raise ValueError(f"min_delay must be >= 0, got {min_delay}.")
         self.model = model
         self.temperature = temperature
         self._api_key = (
@@ -394,8 +441,11 @@ class GeminiClient:
         self._base_backoff = base_backoff
         self._max_backoff = max_backoff
         self._timeout = timeout
+        self._min_delay = min_delay
         self._urlopen_fn = urlopen_fn or urllib.request.urlopen
         self._sleep_fn = sleep_fn or time.sleep
+        self._clock_fn = clock_fn or time.monotonic
+        self._last_call_ts: float | None = None
         self._rng = rng or random.Random()
 
     def __repr__(self) -> str:
@@ -443,20 +493,28 @@ class GeminiClient:
             "Content-Type": "application/json",
             "x-goog-api-key": self._api_key,
         }
-        data = _post_json_with_retry(
-            provider="Gemini",
-            url=url,
-            headers=headers,
-            payload=self.build_payload(messages),
-            api_key=self._api_key,
-            max_attempts=self._max_attempts,
-            base_backoff=self._base_backoff,
-            max_backoff=self._max_backoff,
-            timeout=self._timeout,
-            urlopen_fn=self._urlopen_fn,
-            sleep_fn=self._sleep_fn,
-            rng=self._rng,
-        )
+        if self._last_call_ts is not None and self._min_delay > 0:
+            elapsed = self._clock_fn() - self._last_call_ts
+            if elapsed < self._min_delay:
+                self._sleep_fn(self._min_delay - elapsed)
+        self._last_call_ts = self._clock_fn()
+        try:
+            data = _post_json_with_retry(
+                provider="Gemini",
+                url=url,
+                headers=headers,
+                payload=self.build_payload(messages),
+                api_key=self._api_key,
+                max_attempts=self._max_attempts,
+                base_backoff=self._base_backoff,
+                max_backoff=self._max_backoff,
+                timeout=self._timeout,
+                urlopen_fn=self._urlopen_fn,
+                sleep_fn=self._sleep_fn,
+                rng=self._rng,
+            )
+        finally:
+            self._last_call_ts = self._clock_fn()
         candidates = data.get("candidates")
         if not isinstance(candidates, list) or not candidates:
             raise RuntimeError("Gemini returned no candidates.")
@@ -489,13 +547,17 @@ class OpenAIClient:
         base_backoff: float = DEFAULT_BASE_BACKOFF,
         max_backoff: float = DEFAULT_MAX_BACKOFF,
         timeout: float = DEFAULT_TIMEOUT,
+        min_delay: float = DEFAULT_OPENAI_MIN_DELAY,
         urlopen_fn: Callable[..., Any] | None = None,
         sleep_fn: Callable[[float], None] | None = None,
+        clock_fn: Callable[[], float] | None = None,
         rng: random.Random | None = None,
     ) -> None:
         """Initialize the OpenAI REST client reading ``OPENAI_API_KEY`` safely."""
         if max_attempts < 1:
             raise ValueError(f"max_attempts must be >= 1, got {max_attempts}.")
+        if min_delay < 0:
+            raise ValueError(f"min_delay must be >= 0, got {min_delay}.")
         self.model = model
         self.temperature = temperature
         self._api_key = (
@@ -509,8 +571,11 @@ class OpenAIClient:
         self._base_backoff = base_backoff
         self._max_backoff = max_backoff
         self._timeout = timeout
+        self._min_delay = min_delay
         self._urlopen_fn = urlopen_fn or urllib.request.urlopen
         self._sleep_fn = sleep_fn or time.sleep
+        self._clock_fn = clock_fn or time.monotonic
+        self._last_call_ts: float | None = None
         self._rng = rng or random.Random()
 
     def __repr__(self) -> str:
@@ -519,9 +584,9 @@ class OpenAIClient:
     def build_payload(self, messages: list[dict[str, str]]) -> dict[str, Any]:
         """Build the OpenAI Chat Completions request body for ``messages``.
 
-        Reasoning models (``o1``, ``o3``, ``o4``, ``gpt-5`` families) omit
-        ``temperature`` and set ``reasoning_effort="low"``; standard models pass
-        ``temperature=self.temperature``.
+        Reasoning models (``o1``, ``o3``, ``o4``, ``gpt-5``, ``gpt-6`` families)
+        omit ``temperature`` and set ``reasoning_effort="low"``; standard models
+        pass ``temperature=self.temperature``.
         """
         payload: dict[str, Any] = {
             "model": self.model,
@@ -541,20 +606,52 @@ class OpenAIClient:
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self._api_key}",
         }
-        data = _post_json_with_retry(
-            provider="OpenAI",
-            url=url,
-            headers=headers,
-            payload=self.build_payload(messages),
-            api_key=self._api_key,
-            max_attempts=self._max_attempts,
-            base_backoff=self._base_backoff,
-            max_backoff=self._max_backoff,
-            timeout=self._timeout,
-            urlopen_fn=self._urlopen_fn,
-            sleep_fn=self._sleep_fn,
-            rng=self._rng,
-        )
+        payload = self.build_payload(messages)
+        if self._last_call_ts is not None and self._min_delay > 0:
+            elapsed = self._clock_fn() - self._last_call_ts
+            if elapsed < self._min_delay:
+                self._sleep_fn(self._min_delay - elapsed)
+        self._last_call_ts = self._clock_fn()
+        try:
+            try:
+                data = _post_json_with_retry(
+                    provider="OpenAI",
+                    url=url,
+                    headers=headers,
+                    payload=payload,
+                    api_key=self._api_key,
+                    max_attempts=self._max_attempts,
+                    base_backoff=self._base_backoff,
+                    max_backoff=self._max_backoff,
+                    timeout=self._timeout,
+                    urlopen_fn=self._urlopen_fn,
+                    sleep_fn=self._sleep_fn,
+                    rng=self._rng,
+                )
+            except RuntimeError as exc:
+                err_text = str(exc)
+                if "OpenAI HTTP 400" not in err_text:
+                    raise
+                bad_param = _extract_unsupported_param(err_text, payload)
+                if bad_param is None:
+                    raise
+                retry_payload = {k: v for k, v in payload.items() if k != bad_param}
+                data = _post_json_with_retry(
+                    provider="OpenAI",
+                    url=url,
+                    headers=headers,
+                    payload=retry_payload,
+                    api_key=self._api_key,
+                    max_attempts=self._max_attempts,
+                    base_backoff=self._base_backoff,
+                    max_backoff=self._max_backoff,
+                    timeout=self._timeout,
+                    urlopen_fn=self._urlopen_fn,
+                    sleep_fn=self._sleep_fn,
+                    rng=self._rng,
+                )
+        finally:
+            self._last_call_ts = self._clock_fn()
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices:
             raise RuntimeError("OpenAI returned no choices.")

@@ -95,11 +95,21 @@ def judge_traces(
     model: str | None = None,
     use_cache: bool = True,
     cache_dir: Path = DEFAULT_CACHE_DIR,
+    max_consecutive_errors: int = 3,
 ) -> JudgeRunSummary:
-    """Run the advisory LLM judge across aligned ``(case, trace)`` pairs."""
+    """Run the advisory LLM judge across aligned ``(case, trace)`` pairs.
+
+    Trips a circuit breaker after ``max_consecutive_errors`` consecutive
+    ``status="error"`` verdicts, marking remaining cases ``status="error"``
+    with detail ``"aborted: provider failing"`` without calling the provider.
+    """
     if len(cases) != len(traces):
         raise ValueError(
             f"cases ({len(cases)}) and traces ({len(traces)}) must have the same length."
+        )
+    if max_consecutive_errors < 1:
+        raise ValueError(
+            f"max_consecutive_errors must be >= 1, got {max_consecutive_errors}."
         )
 
     resolved_model = _resolve_model(client, model)
@@ -116,8 +126,23 @@ def judge_traces(
         cache_store = None
         active_client = client.inner if isinstance(client, CachingClient) else client
 
-    verdicts = [
-        run_judge(
+    verdicts: list[JudgeVerdict] = []
+    consecutive_errors = 0
+    for case, trace in zip(cases, traces, strict=True):
+        if consecutive_errors >= max_consecutive_errors:
+            verdicts.append(
+                JudgeVerdict(
+                    case_id=case.id,
+                    status="error",
+                    model=resolved_model,
+                    prompt_version=prompt_version,
+                    mode=mode,
+                    detail="aborted: provider failing",
+                )
+            )
+            continue
+
+        verdict = run_judge(
             case,
             trace,
             active_client,
@@ -125,8 +150,12 @@ def judge_traces(
             model=resolved_model,
             cache=cache_store,
         )
-        for case, trace in zip(cases, traces, strict=True)
-    ]
+        verdicts.append(verdict)
+        if verdict.status == "error":
+            consecutive_errors += 1
+        else:
+            consecutive_errors = 0
+
     return summarize_verdicts(
         verdicts,
         mode=mode,

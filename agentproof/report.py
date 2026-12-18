@@ -83,6 +83,14 @@ def _render_judge_verdicts(verdicts: list[Any]) -> list[str]:
     return lines
 
 
+def _first_error_detail(verdicts: list[Any]) -> str | None:
+    """Return the first non-empty ``detail`` from an ``error`` verdict, if any."""
+    for verdict in verdicts:
+        if verdict.status == "error" and verdict.detail:
+            return str(verdict.detail)
+    return None
+
+
 def _render_judge_section(judge_summary: Any) -> list[str]:
     """Render the advisory LLM-judge section for a single evaluation run."""
     lines = [
@@ -97,8 +105,11 @@ def _render_judge_section(judge_summary: Any) -> list[str]:
         f"| Valid verdicts | {judge_summary.valid_count} |",
         f"| Invalid verdicts | {judge_summary.invalid_count} |",
         f"| Error verdicts | {judge_summary.error_count} |",
-        "",
     ]
+    first_err = _first_error_detail(judge_summary.verdicts)
+    if first_err is not None:
+        lines.append(f"| First error detail | {_escape_cell(first_err)} |")
+    lines.append("")
     lines.extend(_render_judge_verdicts(judge_summary.verdicts))
     return lines
 
@@ -106,6 +117,12 @@ def _render_judge_section(judge_summary: Any) -> list[str]:
 def _render_judge_benchmark_section(judge_benchmark: Any) -> list[str]:
     """Render the advisory LLM-judge section for a full bug benchmark."""
     base = judge_benchmark.baseline
+    first_err = _first_error_detail(base.verdicts)
+    if first_err is None:
+        for summary in judge_benchmark.by_bug.values():
+            first_err = _first_error_detail(summary.verdicts)
+            if first_err is not None:
+                break
     lines = [
         "## LLM judge (advisory)",
         "",
@@ -118,12 +135,18 @@ def _render_judge_benchmark_section(judge_benchmark: Any) -> list[str]:
         f"| Baseline valid | {base.valid_count} |",
         f"| Baseline invalid | {base.invalid_count} |",
         f"| Baseline error | {base.error_count} |",
-        "",
-        "### Judge Summary by Injected Bug",
-        "",
-        "| bug | flagged | valid | invalid | error |",
-        "| --- | --- | --- | --- | --- |",
     ]
+    if first_err is not None:
+        lines.append(f"| First error detail | {_escape_cell(first_err)} |")
+    lines.extend(
+        [
+            "",
+            "### Judge Summary by Injected Bug",
+            "",
+            "| bug | flagged | valid | invalid | error |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+    )
     for bug, summary in judge_benchmark.by_bug.items():
         lines.append(
             f"| {_escape_cell(bug)} | {summary.flagged_cases}/{summary.total_cases} | "
