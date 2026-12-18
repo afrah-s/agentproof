@@ -10,6 +10,15 @@ from agentproof.schema import Case, CaseResult, Trace
 from agentproof.scorers import score_trace
 
 
+BUG_TO_FAILURE_TYPE: dict[str, str] = {
+    "wrong_tool": "wrong_tool",
+    "bad_args": "bad_args",
+    "infinite_loop": "infinite_loop",
+    "ignore_error": "ignored_tool_error",
+    "hallucinate": "hallucinated_result",
+}
+
+
 class RunSummary(BaseModel):
     """Aggregated outcome of running an agent across an evaluation dataset."""
 
@@ -18,6 +27,26 @@ class RunSummary(BaseModel):
     pass_rate: float
     failure_counts: dict[str, int]
     case_results: list[CaseResult]
+
+
+class BugDetectionResult(BaseModel):
+    """Detection outcome for a single injected bug across the full dataset."""
+
+    bug: str
+    expected_failure_type: str
+    caught: bool
+    flagged_cases: int
+    total_cases: int
+
+
+class BugBenchmarkSummary(BaseModel):
+    """Outcome of running the clean baseline plus all injected-bug suites."""
+
+    baseline: RunSummary
+    false_positives: int
+    detections: list[BugDetectionResult]
+    caught_count: int
+    total_bugs: int
 
 
 def load_cases(path: Path) -> list[Case]:
@@ -75,4 +104,40 @@ def run_suite(cases: list[Case], bugs: set[str] | None = None) -> RunSummary:
         pass_rate=pass_rate,
         failure_counts=dict(sorted(failure_counter.items())),
         case_results=case_results,
+    )
+
+
+def run_bug_benchmark(cases: list[Case]) -> BugBenchmarkSummary:
+    """Run baseline (no bugs) and each injectable bug separately across ``cases``."""
+    baseline = run_suite(cases, bugs=set())
+    false_positives = sum(1 for result in baseline.case_results if not result.passed)
+
+    detections: list[BugDetectionResult] = []
+    for bug, expected_failure_type in BUG_TO_FAILURE_TYPE.items():
+        summary = run_suite(cases, bugs={bug})
+        flagged_cases = sum(
+            1
+            for case_result in summary.case_results
+            if any(
+                not result.passed and result.failure_type == expected_failure_type
+                for result in case_result.results
+            )
+        )
+        detections.append(
+            BugDetectionResult(
+                bug=bug,
+                expected_failure_type=expected_failure_type,
+                caught=flagged_cases > 0,
+                flagged_cases=flagged_cases,
+                total_cases=summary.total_cases,
+            )
+        )
+
+    caught_count = sum(1 for detection in detections if detection.caught)
+    return BugBenchmarkSummary(
+        baseline=baseline,
+        false_positives=false_positives,
+        detections=detections,
+        caught_count=caught_count,
+        total_bugs=len(detections),
     )

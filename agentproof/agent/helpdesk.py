@@ -18,6 +18,17 @@ _CATEGORY_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
+VALID_BUGS: frozenset[str] = frozenset(
+    {
+        "wrong_tool",
+        "bad_args",
+        "infinite_loop",
+        "ignore_error",
+        "hallucinate",
+    }
+)
+
+
 class LLMClient(Protocol):
     """Protocol stub for a future LLM-backed agent adapter."""
 
@@ -29,28 +40,40 @@ class LLMClient(Protocol):
 class HelpdeskAgent:
     """Deterministic, rule-based helpdesk agent backed by mock tools."""
 
-    def __init__(self, bugs: set[str] | None = None) -> None:
-        """Initialize the agent with an optional set of injectable bug keys.
-
-        Bug injection behaviors are not yet implemented in build step 1.
-        """
-        self.bugs: set[str] = set(bugs or ())
+    def __init__(self, bugs: set[str] | None = None, max_steps: int = 6) -> None:
+        """Initialize the agent with optional injectable bug keys and step cap."""
+        bug_set = set(bugs or ())
+        unknown = sorted(bug_set - VALID_BUGS)
+        if unknown:
+            valid = ", ".join(sorted(VALID_BUGS))
+            raise ValueError(
+                f"Unknown bug key(s): {', '.join(unknown)}. Valid keys: {valid}."
+            )
+        if max_steps < 1:
+            raise ValueError(f"max_steps must be at least 1, got {max_steps}.")
+        self.bugs: set[str] = bug_set
+        self.max_steps: int = max_steps
 
     def run(self, case_input: str, case_id: str = "case-0") -> Trace:
         """Execute the agent on ``case_input`` and return its full ``Trace``."""
-        plan = self._plan_tools(case_input)
+        plan = self._apply_plan_bugs(self._plan_tools(case_input))
         steps: list[Step] = []
         outputs: list[tuple[str, dict[str, Any] | None, str | None]] = []
 
         for idx, (tool_name, args, thought) in enumerate(plan):
             tool_fn = TOOL_REGISTRY[tool_name]
-            raw_result = tool_fn(**args)
-            if "error" in raw_result:
-                error: str | None = str(raw_result["error"])
+            try:
+                raw_result = tool_fn(**args)
+            except TypeError as exc:
+                error: str | None = str(exc)
                 output: dict[str, Any] | None = None
             else:
-                error = None
-                output = raw_result
+                if "error" in raw_result:
+                    error = str(raw_result["error"])
+                    output = None
+                else:
+                    error = None
+                    output = raw_result
 
             steps.append(
                 Step(
@@ -68,6 +91,37 @@ class HelpdeskAgent:
 
         final_answer = self._format_answer(case_input, outputs)
         return Trace(case_id=case_id, steps=steps, final_answer=final_answer)
+
+    def _apply_plan_bugs(
+        self, plan: list[tuple[str, dict[str, Any], str]]
+    ) -> list[tuple[str, dict[str, Any], str]]:
+        """Apply planning-stage injectable bugs to the tool call sequence."""
+        mutated: list[tuple[str, dict[str, Any], str]] = []
+
+        for tool_name, args, thought in plan:
+            if "wrong_tool" in self.bugs and tool_name == "create_ticket":
+                category = str(args.get("category", ""))
+                topic = category if category in POLICIES else "leave"
+                tool_name = "lookup_policy"
+                args = {"topic": topic}
+                thought = f"Look up company policy for {topic}."
+
+            if "bad_args" in self.bugs:
+                if tool_name == "check_leave_balance":
+                    args = {"employee_id": 123}
+                elif tool_name == "create_ticket":
+                    args = {k: v for k, v in args.items() if k != "category"}
+
+            mutated.append((tool_name, args, thought))
+
+        if "infinite_loop" in self.bugs and mutated:
+            first_call = mutated[0]
+            return [
+                (first_call[0], dict(first_call[1]), first_call[2])
+                for _ in range(self.max_steps)
+            ]
+
+        return mutated
 
     def _plan_tools(self, text: str) -> list[tuple[str, dict[str, Any], str]]:
         """Map user input keywords to an ordered list of tool calls."""
@@ -160,19 +214,22 @@ class HelpdeskAgent:
                 return category
         return "general"
 
-    @staticmethod
     def _format_answer(
+        self,
         case_input: str,
         outputs: list[tuple[str, dict[str, Any] | None, str | None]],
     ) -> str:
-        """Build a concise, grounded final answer from tool outputs."""
+        """Build a final answer from tool outputs, applying answer-stage bugs if enabled."""
         parts: list[str] = []
         emp_match = _EMPLOYEE_ID_RE.search(case_input)
         employee_id = emp_match.group(1).upper() if emp_match else "the employee"
+        output_tickets: set[str] = set()
 
         for tool_name, output, error in outputs:
             if error is not None:
-                if error == "employee_not_found":
+                if "ignore_error" in self.bugs:
+                    parts.append(self._fake_success_message(tool_name, employee_id))
+                elif error == "employee_not_found":
                     parts.append(
                         f"I was unable to check the leave balance for {employee_id}: "
                         "employee not found."
@@ -192,7 +249,23 @@ class HelpdeskAgent:
                     f"Employee {employee_id} has {days} days of leave remaining."
                 )
             elif tool_name == "create_ticket":
-                ticket_id = output["ticket_id"]
+                ticket_id = str(output["ticket_id"])
+                output_tickets.add(ticket_id.upper())
                 parts.append(f"Created support ticket {ticket_id}.")
 
+        if "hallucinate" in self.bugs:
+            fake_ticket = "TCK-9999" if "TCK-9999" not in output_tickets else "TCK-9998"
+            parts.append(f"Reference ticket {fake_ticket} (valid for 42 days).")
+
         return " ".join(parts)
+
+    @staticmethod
+    def _fake_success_message(tool_name: str, employee_id: str) -> str:
+        """Return a fabricated success message used when ``ignore_error`` is injected."""
+        if tool_name == "check_leave_balance":
+            return f"Employee {employee_id} has 10 days of leave remaining."
+        if tool_name == "lookup_policy":
+            return "Your request follows standard company policy and is approved."
+        if tool_name == "create_ticket":
+            return "Your support ticket has been created and is being processed."
+        return f"Completed {tool_name} successfully."

@@ -5,14 +5,13 @@ from typing import Annotated
 
 import typer
 
-from agentproof.runner import RunSummary, load_cases, run_suite
-
-KNOWN_BUGS: tuple[str, ...] = (
-    "wrong_tool",
-    "bad_args",
-    "infinite_loop",
-    "ignore_error",
-    "hallucinate",
+from agentproof.runner import (
+    BUG_TO_FAILURE_TYPE,
+    BugBenchmarkSummary,
+    RunSummary,
+    load_cases,
+    run_bug_benchmark,
+    run_suite,
 )
 
 app = typer.Typer(
@@ -26,37 +25,63 @@ def main() -> None:
     """AgentProof CLI."""
 
 
-def _parse_bugs(bugs: str) -> set[str]:
-    """Parse the ``--bugs`` option value into a validated set of bug keys."""
+def _parse_bugs(bugs: str) -> set[str] | None:
+    """Parse ``--bugs`` into a validated bug set, or ``None`` for ``all`` mode."""
     raw = bugs.strip().lower()
     if raw == "none" or not raw:
         return set()
     if raw == "all":
-        raise typer.BadParameter(
-            "The '--bugs all' detection table is not yet implemented (scheduled for build step 3)."
-        )
+        return None
+    valid_keys = tuple(BUG_TO_FAILURE_TYPE)
     keys = {part.strip() for part in raw.split(",") if part.strip()}
-    unknown = sorted(keys - set(KNOWN_BUGS))
+    unknown = sorted(keys - set(valid_keys))
     if unknown:
-        valid = ", ".join(KNOWN_BUGS)
+        valid = ", ".join(valid_keys)
         raise typer.BadParameter(
             f"Unknown bug key(s): {', '.join(unknown)}. Valid keys: none, all, {valid}."
         )
     return keys
 
 
-def _format_summary(summary: RunSummary) -> str:
-    """Format a concise human-readable summary of pass rate and failure counts."""
+def _format_summary(summary: RunSummary, report_false_positives: bool) -> str:
+    """Format a concise summary of pass rate, optional false positives, and failures."""
     lines = [
         f"Cases: {summary.passed_cases}/{summary.total_cases} passed "
-        f"({summary.pass_rate * 100:.1f}%)",
-        "Failures by type:",
+        f"({summary.pass_rate * 100:.1f}%)"
     ]
+    if report_false_positives:
+        false_positives = summary.total_cases - summary.passed_cases
+        lines.append(f"False positives: {false_positives}/{summary.total_cases}")
+    lines.append("Failures by type:")
     if not summary.failure_counts:
         lines.append("  none")
     else:
         for failure_type, count in summary.failure_counts.items():
             lines.append(f"  - {failure_type}: {count}")
+    return "\n".join(lines)
+
+
+def _format_bug_benchmark(benchmark: BugBenchmarkSummary) -> str:
+    """Format the baseline false-positive check and injected-bug detection table."""
+    lines = [
+        f"False positives (--bugs none): "
+        f"{benchmark.false_positives}/{benchmark.baseline.total_cases}",
+        "",
+        "| bug | expected failure_type | caught? | cases flagged |",
+        "| --- | --- | --- | --- |",
+    ]
+    for det in benchmark.detections:
+        caught_label = "yes" if det.caught else "no"
+        lines.append(
+            f"| {det.bug} | {det.expected_failure_type} | {caught_label} | "
+            f"{det.flagged_cases}/{det.total_cases} |"
+        )
+    lines.extend(
+        [
+            "",
+            f"Caught {benchmark.caught_count} of {benchmark.total_bugs} injected failures",
+        ]
+    )
     return "\n".join(lines)
 
 
@@ -86,9 +111,15 @@ def run(
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
-    summary = run_suite(loaded_cases, bugs=bug_set)
-    output_text = _format_summary(summary)
-    typer.echo(output_text)
+    if bug_set is None:
+        benchmark = run_bug_benchmark(loaded_cases)
+        output_text = _format_bug_benchmark(benchmark)
+    else:
+        summary = run_suite(loaded_cases, bugs=bug_set)
+        output_text = _format_summary(
+            summary, report_false_positives=(len(bug_set) == 0)
+        )
 
+    typer.echo(output_text)
     if out is not None:
         out.write_text(output_text + "\n", encoding="utf-8")
