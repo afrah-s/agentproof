@@ -61,7 +61,7 @@ FindingCategory = Literal[
 ]
 
 class JudgeFinding(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     category: FindingCategory
     severity: Literal["minor", "major"]
@@ -71,7 +71,7 @@ class JudgeFinding(BaseModel):
 
 class JudgeResponse(BaseModel):
     """Strict schema validated against raw model JSON output."""
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     has_problem: bool
     findings: list[JudgeFinding] = Field(default_factory=list)
@@ -91,7 +91,7 @@ class LabeledExample(BaseModel):
     id: str
     case: Case
     trace: Trace
-    has_problem: bool                # the human label
+    has_problem: bool = Field(strict=True)  # the human label
     categories: list[FindingCategory] = Field(default_factory=list)
     split: Literal["dev", "test"]
     notes: str = ""
@@ -136,7 +136,7 @@ The judge must see tool errors and outputs, not just the final answer. Without t
 
 ## Running the judge (judge/judge.py)
 
-`run_judge(case, trace, client, mode, *, model="scripted", cache=None) -> JudgeVerdict`
+`run_judge(case, trace, client, mode, *, model=None, cache=None) -> JudgeVerdict`
 
 1. Build `system` (rubric) and `user` (`<trace>...</trace>`) messages for `mode`.
 2. Check the cache (if enabled) using `sha256(json.dumps({"model": model, "mode": mode, "prompt_version": prompt_version, "messages": initial_messages}, sort_keys=True))`. Treat corrupted cache files as a cache miss.

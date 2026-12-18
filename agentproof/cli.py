@@ -21,6 +21,7 @@ from agentproof.runner import (
 )
 
 JUDGE_MODES: tuple[str, ...] = ("open", "error_honesty", "grounding")
+JUDGE_PROVIDERS: tuple[str, ...] = ("gemini", "openai")
 CALIBRATE_SPLITS: tuple[str, ...] = ("dev", "test", "all")
 
 app = typer.Typer(
@@ -87,11 +88,53 @@ def _parse_split(split: str) -> str:
     return raw
 
 
-def _build_judge_client(model: str | None) -> Any:
-    """Construct the live judge provider client (implemented in M5)."""
-    target = f" for model '{model}'" if model else ""
+def _parse_judge_provider(provider: str | None) -> str | None:
+    """Parse ``--judge-provider`` into ``'gemini'``, ``'openai'``, or ``None``."""
+    if provider is None:
+        return None
+    raw = provider.strip().lower()
+    if not raw:
+        return None
+    if raw not in JUDGE_PROVIDERS:
+        valid = ", ".join(JUDGE_PROVIDERS)
+        raise typer.BadParameter(
+            f"Unknown judge provider: '{provider}'. Valid providers: {valid}."
+        )
+    return raw
+
+
+def _create_provider_client(provider: str, model: str | None) -> Any:
+    """Construct a stdlib REST judge client for ``provider`` (lazy import)."""
+    from agentproof.judge.clients import (
+        DEFAULT_GEMINI_MODEL,
+        DEFAULT_OPENAI_MODEL,
+        GeminiClient,
+        OpenAIClient,
+    )
+
+    if provider == "gemini":
+        return GeminiClient(model=model or DEFAULT_GEMINI_MODEL)
+    if provider == "openai":
+        return OpenAIClient(model=model or DEFAULT_OPENAI_MODEL)
+    valid = ", ".join(JUDGE_PROVIDERS)
     raise RuntimeError(
-        f"No live judge provider is configured yet{target} (scheduled for M5)."
+        f"Unknown judge provider '{provider}'. Valid providers: {valid}."
+    )
+
+
+def _resolve_judge_client(provider: str | None, model: str | None) -> Any:
+    """Return a provider client when ``provider`` is set, else call ``_build_judge_client``."""
+    if provider is not None:
+        return _create_provider_client(provider, model)
+    return _build_judge_client(model)
+
+
+def _build_judge_client(model: str | None) -> Any:
+    """Fallback hook when ``--judge-provider`` is omitted (also patchable in tests)."""
+    target = f" for model '{model}'" if model else ""
+    valid = "|".join(JUDGE_PROVIDERS)
+    raise RuntimeError(
+        f"No live judge provider specified{target}. Pass --judge-provider {valid}."
     )
 
 
@@ -200,6 +243,13 @@ def run(
             help="Advisory LLM judge mode: off, open, error_honesty, or grounding.",
         ),
     ] = "off",
+    judge_provider: Annotated[
+        str | None,
+        typer.Option(
+            "--judge-provider",
+            help="Live LLM judge provider: gemini or openai.",
+        ),
+    ] = None,
     judge_model: Annotated[
         str | None,
         typer.Option(
@@ -218,6 +268,7 @@ def run(
     """Run the helpdesk agent on the dataset and report trajectory scorer results."""
     bug_set = _parse_bugs(bugs)
     judge_mode = _parse_judge_mode(judge)
+    provider_val = _parse_judge_provider(judge_provider)
     try:
         loaded_cases = load_cases(cases)
     except (FileNotFoundError, ValueError) as exc:
@@ -254,18 +305,19 @@ def run(
     )
 
     try:
-        client = _build_judge_client(judge_model)
+        client = _resolve_judge_client(provider_val, judge_model)
     except RuntimeError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
+    resolved_model = judge_model or getattr(client, "model", None)
     use_cache = not no_cache
     if bug_set is None:
         benchmark, judge_benchmark = run_bug_benchmark_with_judge(
             loaded_cases,
             mode=judge_mode,  # type: ignore[arg-type]
             client=client,
-            model=judge_model,
+            model=resolved_model,
             use_cache=use_cache,
         )
         output_text = _format_bug_benchmark(benchmark, judge_benchmark=judge_benchmark)
@@ -284,7 +336,7 @@ def run(
             bugs=bug_set,
             mode=judge_mode,  # type: ignore[arg-type]
             client=client,
-            model=judge_model,
+            model=resolved_model,
             use_cache=use_cache,
         )
         output_text = (
@@ -324,6 +376,13 @@ def calibrate(
             help="Judge mode to calibrate: open, error_honesty, or grounding.",
         ),
     ] = "open",
+    judge_provider: Annotated[
+        str | None,
+        typer.Option(
+            "--judge-provider",
+            help="Live LLM judge provider: gemini or openai.",
+        ),
+    ] = None,
     judge_model: Annotated[
         str | None,
         typer.Option(
@@ -346,6 +405,7 @@ def calibrate(
     """Calibrate the advisory LLM judge against human labels using Cohen's kappa."""
     split_val = _parse_split(split)
     mode_val = _parse_calibrate_mode(mode)
+    provider_val = _parse_judge_provider(judge_provider)
 
     # Lazy import so v1 runs never touch agentproof.judge.
     from agentproof.judge.eval_run import (
@@ -363,16 +423,17 @@ def calibrate(
     selected = filter_split(all_examples, split_val)  # type: ignore[arg-type]
 
     try:
-        client = _build_judge_client(judge_model)
+        client = _resolve_judge_client(provider_val, judge_model)
     except RuntimeError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
+    resolved_model = judge_model or getattr(client, "model", None)
     calibration, judge_summary = run_calibration(
         selected,
         client,
         mode_val,  # type: ignore[arg-type]
-        model=judge_model,
+        model=resolved_model,
         use_cache=not no_cache,
     )
     report_text = render_calibration_report(
