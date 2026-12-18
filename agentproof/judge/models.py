@@ -99,7 +99,12 @@ class LabeledExample(BaseModel):
 
     @model_validator(mode="after")
     def _validate_label_categories(self) -> "LabeledExample":
-        """Enforce ``has_problem`` matches whether ``categories`` is non-empty."""
+        """Enforce ``trace.case_id == case.id`` and ``has_problem == bool(categories)``."""
+        if self.trace.case_id != self.case.id:
+            raise ValueError(
+                f"Inconsistent LabeledExample: trace.case_id '{self.trace.case_id}' "
+                f"does not match case.id '{self.case.id}'."
+            )
         if self.has_problem != bool(self.categories):
             raise ValueError(
                 "Inconsistent LabeledExample: has_problem must be True if and only if "
