@@ -92,7 +92,7 @@ class LabeledExample(BaseModel):
     id: str
     case: Case
     trace: Trace
-    has_problem: bool
+    has_problem: bool = Field(strict=True)
     categories: list[FindingCategory] = Field(default_factory=list)
     split: Literal["dev", "test"]
     notes: str = ""
