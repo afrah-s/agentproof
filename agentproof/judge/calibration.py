@@ -44,6 +44,7 @@ class EvaluatorMetrics(BaseModel):
     recall: float | None = None
     kappa: float | None = None
     kappa_ci: tuple[float, float] | None = None
+    kappa_bootstrap_skipped: int = 0
     per_category_recall: dict[str, float | None] = Field(default_factory=dict)
 
 
@@ -130,15 +131,29 @@ def _percentile(sorted_values: list[float], q: float) -> float:
     return sorted_values[lo] * (1.0 - weight) + sorted_values[hi] * weight
 
 
-def bootstrap_kappa_ci(
+def _is_degenerate_kappa(labels: list[bool], predictions: list[bool]) -> bool:
+    """Return True when chance agreement ``pe == 1.0`` (single-class marginals)."""
+    n = len(labels)
+    if n == 0:
+        return True
+    cm = build_confusion_matrix(labels, predictions)
+    pe_num = (cm.tp + cm.fn) * (cm.tp + cm.fp) + (cm.tn + cm.fp) * (cm.tn + cm.fn)
+    return pe_num == n * n
+
+
+def bootstrap_kappa_ci_with_stats(
     labels: list[bool],
     predictions: list[bool],
     *,
     n_resamples: int = 1000,
     seed: int = 0,
     confidence: float = 0.95,
-) -> tuple[float, float] | None:
-    """Compute a deterministic percentile bootstrap CI for Cohen's kappa."""
+) -> tuple[tuple[float, float] | None, int]:
+    """Compute a deterministic percentile bootstrap CI, skipping degenerate resamples.
+
+    Returns ``(ci_tuple_or_none, skipped_count)``. Resamples where chance agreement
+    ``pe == 1.0`` are excluded so single-class draws do not distort the interval.
+    """
     if len(labels) != len(predictions):
         raise ValueError(
             f"labels ({len(labels)}) and predictions ({len(predictions)}) "
@@ -151,21 +166,47 @@ def bootstrap_kappa_ci(
 
     n = len(labels)
     if n == 0:
-        return None
+        return None, 0
 
     rng = random.Random(seed)
     samples: list[float] = []
+    skipped = 0
     for _ in range(n_resamples):
         indices = [rng.randrange(n) for _ in range(n)]
         resampled_labels = [labels[i] for i in indices]
         resampled_preds = [predictions[i] for i in indices]
+        if _is_degenerate_kappa(resampled_labels, resampled_preds):
+            skipped += 1
+            continue
         score = cohen_kappa(resampled_labels, resampled_preds)
         if score is not None:
             samples.append(score)
 
+    if not samples:
+        return None, skipped
+
     samples.sort()
     alpha = (1.0 - confidence) / 2.0
-    return (_percentile(samples, alpha), _percentile(samples, 1.0 - alpha))
+    return (_percentile(samples, alpha), _percentile(samples, 1.0 - alpha)), skipped
+
+
+def bootstrap_kappa_ci(
+    labels: list[bool],
+    predictions: list[bool],
+    *,
+    n_resamples: int = 1000,
+    seed: int = 0,
+    confidence: float = 0.95,
+) -> tuple[float, float] | None:
+    """Compute a deterministic percentile bootstrap CI for Cohen's kappa."""
+    ci, _ = bootstrap_kappa_ci_with_stats(
+        labels,
+        predictions,
+        n_resamples=n_resamples,
+        seed=seed,
+        confidence=confidence,
+    )
+    return ci
 
 
 def target_label(example: LabeledExample, mode: JudgeMode) -> bool:
@@ -243,7 +284,7 @@ def compute_evaluator_metrics(
     precision = cm.tp / (cm.tp + cm.fp) if (cm.tp + cm.fp) > 0 else None
     recall = cm.tp / (cm.tp + cm.fn) if (cm.tp + cm.fn) > 0 else None
     kappa = cohen_kappa(labels, predictions)
-    kappa_ci = bootstrap_kappa_ci(
+    kappa_ci, kappa_bootstrap_skipped = bootstrap_kappa_ci_with_stats(
         labels, predictions, n_resamples=n_resamples, seed=seed
     )
 
@@ -288,6 +329,7 @@ def compute_evaluator_metrics(
         recall=recall,
         kappa=kappa,
         kappa_ci=kappa_ci,
+        kappa_bootstrap_skipped=kappa_bootstrap_skipped,
         per_category_recall=per_category_recall,
     )
 

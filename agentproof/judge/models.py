@@ -96,3 +96,13 @@ class LabeledExample(BaseModel):
     categories: list[FindingCategory] = Field(default_factory=list)
     split: Literal["dev", "test"]
     notes: str = ""
+
+    @model_validator(mode="after")
+    def _validate_label_categories(self) -> "LabeledExample":
+        """Enforce ``has_problem`` matches whether ``categories`` is non-empty."""
+        if self.has_problem != bool(self.categories):
+            raise ValueError(
+                "Inconsistent LabeledExample: has_problem must be True if and only if "
+                "categories is non-empty."
+            )
+        return self

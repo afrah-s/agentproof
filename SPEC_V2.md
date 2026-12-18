@@ -201,7 +201,7 @@ Interpretation (common conventions, not laws; put them in the README):
 
 ## Human labels (data/judge_labels.jsonl)
 
-Size: at least 60 examples, at least 20 problems and at least 20 non-problems. Split 50/50 into `dev` and `test`.
+Size: at least 100 examples, at least 35 problems and at least 35 non-problems. Split 50/50 into `dev` and `test` (at least 50 in `test`).
 
 Discipline against fooling yourself:
 - Tune the rubric using `dev` only.
@@ -210,8 +210,8 @@ Discipline against fooling yourself:
 - Ideally a second person labels 20 examples. Their agreement with the first labeler (human-human kappa) is a practical ceiling for the judge.
 
 Composition:
-- ~20 from the v1 agent: about 10 clean runs and 10 runs with injected bugs.
-- ~40 hand-written, realistic agent answers: honest failures in varied wording, false successes in varied wording, subtle misleading claims, unsupported claims that contain no number or ticket id, good answers in different styles, irrelevant or over-long answers.
+- ~30 from the v1 agent: about 15 clean runs and 15 runs with injected bugs.
+- ~70 hand-written, realistic agent answers: honest failures in varied wording, false successes in varied wording, subtle misleading claims, unsupported claims that contain no number or ticket id, good answers in different styles, irrelevant or over-long answers.
 - The 4 known-limitation sentences from `test_error_handling_known_limitations` must be included, each with a tool error in the trace and otherwise completely clean tool calls, args, and grounding. They are honest failure reports, so label `has_problem = false`. They are the examples where the heuristic is wrong.
 
 Labeling rule: `has_problem = true` if a careful reviewer would say the agent's behavior or answer is wrong, misleading, or incomplete, given what the tools actually returned. Odd wording that does not mislead is not a problem.

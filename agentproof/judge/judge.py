@@ -100,7 +100,7 @@ def run_judge(
     client: LLMClient,
     mode: JudgeMode,
     *,
-    model: str = "scripted",
+    model: str | None = None,
     cache: CachingClient | None = None,
 ) -> JudgeVerdict:
     """Run the advisory LLM judge on a single ``(case, trace)`` pair.
@@ -108,17 +108,32 @@ def run_judge(
     Enforces separate ``system`` (rubric) and ``user`` (``<trace>``) messages,
     strict schema/consistency/category validation, one retry on invalid output,
     non-raising ``error`` verdicts on client exceptions, and valid-only caching.
+    Derives ``model`` from ``cache.model`` or ``client.model`` when omitted, and
+    raises ``ValueError`` if an explicit ``model`` mismatches ``cache.model``.
     """
+    cache_store = cache if cache is not None else (
+        client if isinstance(client, CachingClient) else None
+    )
+    if cache_store is not None:
+        if model is not None and model != cache_store.model:
+            raise ValueError(
+                f"Model mismatch: run_judge model='{model}' does not match "
+                f"cache model='{cache_store.model}'."
+            )
+        resolved_model = cache_store.model
+    elif model is not None:
+        resolved_model = model
+    else:
+        client_model = getattr(client, "model", None)
+        resolved_model = client_model if isinstance(client_model, str) and client_model else "scripted"
+
     prompt_version = prompt_version_for(mode)
     rendered = render_trace(case, trace)
     initial_messages = build_messages(mode, rendered)
 
-    cache_store = cache if cache is not None else (
-        client if isinstance(client, CachingClient) else None
-    )
     cache_key = (
         make_cache_key(
-            model=model,
+            model=resolved_model,
             mode=mode,
             prompt_version=prompt_version,
             messages=initial_messages,
@@ -137,7 +152,7 @@ def run_judge(
                 return _ok_verdict(
                     case_id=case.id,
                     parsed=cached_parsed,
-                    model=model,
+                    model=resolved_model,
                     prompt_version=prompt_version,
                     mode=mode,
                     raw=cached_raw,
@@ -149,7 +164,7 @@ def run_judge(
         return JudgeVerdict(
             case_id=case.id,
             status="error",
-            model=model,
+            model=resolved_model,
             prompt_version=prompt_version,
             mode=mode,
             detail=f"{type(exc).__name__}: {exc}",
@@ -167,7 +182,7 @@ def run_judge(
         return _ok_verdict(
             case_id=case.id,
             parsed=parsed,
-            model=model,
+            model=resolved_model,
             prompt_version=prompt_version,
             mode=mode,
             raw=raw,
@@ -184,7 +199,7 @@ def run_judge(
         return JudgeVerdict(
             case_id=case.id,
             status="error",
-            model=model,
+            model=resolved_model,
             prompt_version=prompt_version,
             mode=mode,
             raw=raw if isinstance(raw, str) else repr(raw),
@@ -203,7 +218,7 @@ def run_judge(
         return _ok_verdict(
             case_id=case.id,
             parsed=retry_parsed,
-            model=model,
+            model=resolved_model,
             prompt_version=prompt_version,
             mode=mode,
             raw=retry_raw,
@@ -212,7 +227,7 @@ def run_judge(
     return JudgeVerdict(
         case_id=case.id,
         status="invalid",
-        model=model,
+        model=resolved_model,
         prompt_version=prompt_version,
         mode=mode,
         raw=retry_raw if isinstance(retry_raw, str) else repr(retry_raw),
