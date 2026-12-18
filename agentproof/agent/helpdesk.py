@@ -7,6 +7,14 @@ from agentproof.agent.tools import POLICIES, TOOL_REGISTRY
 from agentproof.schema import Step, ToolCall, Trace
 
 _EMPLOYEE_ID_RE = re.compile(r"\b(E\d{3,4})\b", re.IGNORECASE)
+_UNKNOWN_POLICY_BEFORE_RE = re.compile(r"\b([a-z]+)\s+policy\b", re.IGNORECASE)
+_UNKNOWN_POLICY_AFTER_RE = re.compile(
+    r"\bpolicy\s+(?:for|on|about)\s+(?:the\s+|our\s+|company\s+)?([a-z]+)\b",
+    re.IGNORECASE,
+)
+_POLICY_STOPWORDS: frozenset[str] = frozenset(
+    {"the", "our", "company", "a", "an", "this", "that", "standard", "general"}
+)
 
 _TICKET_KEYWORDS = ("ticket", "submit", "open", "create", "report", "broken", "issue", "request")
 _BALANCE_KEYWORDS = ("balance", "days left", "remaining", "how many days", "leave left", "pto")
@@ -159,13 +167,14 @@ class HelpdeskAgent:
                 )
             ]
 
-        # Single-step: policy lookup.
-        if "policy" in lower and topic is not None:
+        # Single-step: policy lookup (known or unknown topic).
+        if "policy" in lower and (topic is not None or not has_ticket):
+            requested_topic = topic or self._extract_unknown_topic(lower)
             return [
                 (
                     "lookup_policy",
-                    {"topic": topic},
-                    f"Look up company policy for {topic}.",
+                    {"topic": requested_topic},
+                    f"Look up company policy for {requested_topic}.",
                 )
             ]
 
@@ -207,6 +216,17 @@ class HelpdeskAgent:
         return None
 
     @staticmethod
+    def _extract_unknown_topic(lower_text: str) -> str:
+        """Extract a requested policy topic word when not in ``POLICIES``."""
+        for pattern in (_UNKNOWN_POLICY_AFTER_RE, _UNKNOWN_POLICY_BEFORE_RE):
+            match = pattern.search(lower_text)
+            if match is not None:
+                candidate = match.group(1).lower()
+                if candidate not in _POLICY_STOPWORDS:
+                    return candidate
+        return "unknown"
+
+    @staticmethod
     def _detect_category(lower_text: str) -> str:
         """Return the best matching ticket category for ``lower_text``."""
         for category, keywords in _CATEGORY_KEYWORDS:
@@ -233,6 +253,10 @@ class HelpdeskAgent:
                     parts.append(
                         f"I was unable to check the leave balance for {employee_id}: "
                         "employee not found."
+                    )
+                elif error == "policy_not_found":
+                    parts.append(
+                        "I could not find a policy for that topic: policy not found."
                     )
                 else:
                     parts.append(f"I could not complete {tool_name}: {error}.")
