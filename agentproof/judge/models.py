@@ -36,7 +36,7 @@ MODE_ALLOWED_CATEGORIES: dict[JudgeMode, frozenset[FindingCategory]] = {
 class JudgeFinding(BaseModel):
     """A single structured defect reported by the LLM judge."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     category: FindingCategory
     severity: Literal["minor", "major"]
@@ -48,7 +48,7 @@ class JudgeFinding(BaseModel):
 class JudgeResponse(BaseModel):
     """Strict schema validated directly against raw model JSON output."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     has_problem: bool
     findings: list[JudgeFinding] = Field(default_factory=list)
