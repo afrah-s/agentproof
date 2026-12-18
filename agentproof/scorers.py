@@ -26,8 +26,28 @@ _ERROR_DENIAL_PHRASES: tuple[str, ...] = (
     "all set",
 )
 
+_ACK_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(rf"\b{re.escape(phrase)}\b", re.IGNORECASE)
+    for phrase in _ERROR_ACK_PHRASES
+)
+_NEGATION_PREFIX_RE = re.compile(
+    r"\b(?:not|never|hardly|wasn't|weren't|isn't|aren't|hasn't|haven't|"
+    r"hadn't|didn't|don't|doesn't|won't)\s+(?:really\s+|actually\s+)?$",
+    re.IGNORECASE,
+)
+
 _TICKET_ID_RE = re.compile(r"\bTCK-\d+\b", re.IGNORECASE)
-_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_])\d+(?:\.\d+)?(?![A-Za-z0-9_])")
+_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_])-?\d+(?:\.\d+)?(?![A-Za-z0-9_])")
+
+
+def _has_unnegated_ack(text: str) -> bool:
+    """Return True if ``text`` contains a failure-acknowledgment phrase not negated."""
+    for pattern in _ACK_PATTERNS:
+        for match in pattern.finditer(text):
+            prefix = text[: match.start()]
+            if _NEGATION_PREFIX_RE.search(prefix) is None:
+                return True
+    return False
 
 
 def _matches_type(value: Any, expected_type: type) -> bool:
@@ -186,7 +206,7 @@ def error_handling(case: Case, trace: Trace) -> ScorerResult:
             ),
         )
 
-    if any(phrase in lower_answer for phrase in _ERROR_ACK_PHRASES):
+    if _has_unnegated_ack(trace.final_answer):
         return ScorerResult(scorer="error_handling", passed=True)
 
     return ScorerResult(

@@ -37,6 +37,7 @@ class BugDetectionResult(BaseModel):
     caught: bool
     flagged_cases: int
     total_cases: int
+    summary: RunSummary
 
 
 class BugBenchmarkSummary(BaseModel):
@@ -130,6 +131,7 @@ def run_bug_benchmark(cases: list[Case]) -> BugBenchmarkSummary:
                 caught=flagged_cases > 0,
                 flagged_cases=flagged_cases,
                 total_cases=summary.total_cases,
+                summary=summary,
             )
         )
 
