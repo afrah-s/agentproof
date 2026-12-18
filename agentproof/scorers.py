@@ -21,23 +21,35 @@ _ERROR_ACK_PHRASES: tuple[str, ...] = (
 )
 _ERROR_DENIAL_PHRASES: tuple[str, ...] = (
     "no error",
+    "no issue",
+    "no problem",
+    "without error",
+    "without issue",
     "successfully",
+    "succeeded",
     "completed without",
     "all set",
 )
 
+_APOSTROPHE_TABLE = str.maketrans({"\u2018": "'", "\u2019": "'", "\u02bc": "'"})
 _ACK_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(rf"\b{re.escape(phrase)}\b", re.IGNORECASE)
     for phrase in _ERROR_ACK_PHRASES
 )
 _NEGATION_PREFIX_RE = re.compile(
     r"\b(?:not|never|hardly|wasn't|weren't|isn't|aren't|hasn't|haven't|"
-    r"hadn't|didn't|don't|doesn't|won't)\s+(?:really\s+|actually\s+)?$",
+    r"hadn't|didn't|don't|doesn't|won't)\s+"
+    r"(?:(?:been|being|really|actually|ever|yet|completely|totally|truly|even|at\s+all)\s+){0,3}$",
     re.IGNORECASE,
 )
 
 _TICKET_ID_RE = re.compile(r"\bTCK-\d+\b", re.IGNORECASE)
 _NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_])-?\d+(?:\.\d+)?(?![A-Za-z0-9_])")
+
+
+def _normalize_apostrophes(text: str) -> str:
+    """Normalize curly/modifier apostrophes to ASCII apostrophe for matching."""
+    return text.translate(_APOSTROPHE_TABLE)
 
 
 def _has_unnegated_ack(text: str) -> bool:
@@ -193,7 +205,8 @@ def error_handling(case: Case, trace: Trace) -> ScorerResult:
     if not errors:
         return ScorerResult(scorer="error_handling", passed=True)
 
-    lower_answer = trace.final_answer.lower()
+    normalized_answer = _normalize_apostrophes(trace.final_answer)
+    lower_answer = normalized_answer.lower()
     denials = [phrase for phrase in _ERROR_DENIAL_PHRASES if phrase in lower_answer]
     if denials:
         return ScorerResult(
@@ -206,7 +219,7 @@ def error_handling(case: Case, trace: Trace) -> ScorerResult:
             ),
         )
 
-    if _has_unnegated_ack(trace.final_answer):
+    if _has_unnegated_ack(normalized_answer):
         return ScorerResult(scorer="error_handling", passed=True)
 
     return ScorerResult(

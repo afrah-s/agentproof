@@ -7,11 +7,12 @@ from agentproof.schema import CaseResult
 
 
 def _escape_cell(text: str) -> str:
-    """Escape pipe characters and newlines so Markdown table cells stay intact."""
+    """Escape backslashes, pipes, and newlines so Markdown table cells stay intact."""
     return (
         text.replace("\r\n", " ")
         .replace("\r", " ")
         .replace("\n", " ")
+        .replace("\\", "\\\\")
         .replace("|", "\\|")
         .strip()
     )

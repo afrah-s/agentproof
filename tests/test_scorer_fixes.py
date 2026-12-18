@@ -23,7 +23,10 @@ DATASET = Path(__file__).resolve().parents[1] / "data" / "cases.jsonl"
         "It was not unable to complete.",
         "It has not failed.",
         "It hasn't failed.",
+        "It hasn\u2019t failed.",
+        "It has not been unable to complete.",
         "The tool never failed.",
+        "The tool failed, but the check succeeded.",
     ],
 )
 def test_error_handling_rejects_bare_error_denials_and_negations(
@@ -203,6 +206,33 @@ def test_report_escapes_case_id_pipes_and_newlines() -> None:
     assert r"bad\|id line2" in md
     assert r"mismatch\|here next" in md
     assert "| bad|id" not in md
+
+
+def test_report_escapes_backslash_before_pipe() -> None:
+    """Pipes preceded by backslashes must escape backslashes first."""
+    summary = RunSummary(
+        total_cases=1,
+        passed_cases=0,
+        pass_rate=0.0,
+        failure_counts={"wrong_tool": 1},
+        case_results=[
+            CaseResult(
+                case_id=r"case\|1",
+                results=[
+                    ScorerResult(
+                        scorer="right_tool",
+                        passed=False,
+                        failure_type="wrong_tool",
+                        detail=r"val\\|end",
+                    )
+                ],
+                passed=False,
+            )
+        ],
+    )
+    md = render_run_report(summary, mode="wrong_tool")
+    assert r"| case\\\|1 |" in md
+    assert r"right_tool: val\\\\\|end |" in md
 
 
 def test_benchmark_report_includes_per_bug_runs() -> None:
