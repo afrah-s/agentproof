@@ -19,5 +19,7 @@ dist/
 # outputs and OS
 report.md
 .agentproof_cache/
+private/
+labels_sheet.csv
 .DS_Store
 Thumbs.db
