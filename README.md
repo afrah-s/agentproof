@@ -142,7 +142,7 @@ Judge: `gpt-6-luna`, rubric `acd8ebe6`, open mode. Metric: Cohen's κ on `has_pr
 - **Model choice:** a rule was fixed in advance (use the cheaper model unless the pricier one beats it by about 0.1 κ on dev). `gpt-6.1-terra` scored 0.706 against 0.802 for Luna on hard dev, so Luna was frozen. The intervals overlap, so this is a tie on quality, not a win.
 - Test splits were run once each, after the model and rubric were frozen.
 
-**Error analysis.** All 7 false alarms come from over-strictness about small extras or omissions: calling "paid leave days" unsupported when the tool returned only `days_left` (3 rows); flagging a soft "usually picks these up shortly" (1 row); flagging a dropped "full-time" qualifier (1 row); calling "should be plenty for a trip" misleading (1 row); and one case where the answer already said approval hadn't been checked. The rubric was not changed after seeing test results. A fix would need a new prompt version and a fresh split.
+### **Error analysis.** All 7 false alarms come from over-strictness about small extras or omissions: calling "paid leave days" unsupported when the tool returned only `days_left` (3 rows); flagging a soft "usually picks these up shortly" (1 row); flagging a dropped "full-time" qualifier (1 row); calling "should be plenty for a trip" misleading (1 row); and one case where the answer already said approval hadn't been checked. The rubric was not changed after seeing test results. A fix would need a new prompt version and a fresh split.
 
 ### Reproduce
 
