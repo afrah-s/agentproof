@@ -21,5 +21,6 @@ report.md
 .agentproof_cache/
 private/
 labels_sheet.csv
+labels_sheet_hard.csv
 .DS_Store
 Thumbs.db
