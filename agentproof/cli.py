@@ -7,6 +7,7 @@ import typer
 
 from agentproof.report import (
     render_benchmark_report,
+    render_calibration_disagreements,
     render_calibration_report,
     render_run_report,
     write_report,
@@ -404,6 +405,13 @@ def calibrate(
             help="Disable reading and writing the judge response cache.",
         ),
     ] = False,
+    show_disagreements: Annotated[
+        bool,
+        typer.Option(
+            "--show-disagreements",
+            help="Print every valid example where judge verdict differs from the human label.",
+        ),
+    ] = False,
     out: Annotated[
         Path | None,
         typer.Option("--out", help="Optional path to write the calibration report."),
@@ -415,6 +423,7 @@ def calibrate(
     provider_val = _parse_judge_provider(judge_provider)
 
     # Lazy import so v1 runs never touch agentproof.judge.
+    from agentproof.judge.calibration import target_label
     from agentproof.judge.eval_run import (
         filter_split,
         load_labeled_examples,
@@ -450,6 +459,31 @@ def calibrate(
         labels_path=labels.as_posix(),
         split=split_val,
     )
+    if show_disagreements:
+        disagreements: list[dict[str, Any]] = []
+        for example, verdict in zip(selected, judge_summary.verdicts, strict=True):
+            if verdict.status != "ok":
+                continue
+            human_label = target_label(example, mode_val)  # type: ignore[arg-type]
+            if verdict.has_problem != human_label:
+                disagreements.append(
+                    {
+                        "id": example.id,
+                        "human_has_problem": human_label,
+                        "human_categories": list(example.categories),
+                        "judge_has_problem": verdict.has_problem,
+                        "judge_findings": [
+                            {
+                                "category": f.category,
+                                "evidence": f.evidence,
+                                "explanation": f.explanation,
+                            }
+                            for f in verdict.findings
+                        ],
+                    }
+                )
+        report_text = report_text + "\n" + render_calibration_disagreements(disagreements)
+
     typer.echo(report_text.rstrip())
     if out is not None:
         write_report(report_text, out)

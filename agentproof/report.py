@@ -443,6 +443,33 @@ def render_calibration_report(
     return "\n".join(lines) + "\n"
 
 
+def render_calibration_disagreements(disagreements: list[dict[str, Any]]) -> str:
+    """Render Markdown details for valid examples where judge and human disagree."""
+    lines = ["## Disagreements", ""]
+    if not disagreements:
+        lines.append("none")
+        return "\n".join(lines) + "\n"
+
+    for item in disagreements:
+        cats = ", ".join(item["human_categories"]) if item["human_categories"] else "none"
+        lines.append(
+            f"- **{item['id']}**: human={item['human_has_problem']} "
+            f"(categories: {cats}) | judge={item['judge_has_problem']}"
+        )
+        findings = item["judge_findings"]
+        if not findings:
+            lines.append("  - findings: none")
+            continue
+        for finding in findings:
+            evidence = finding["evidence"].replace("\r\n", " ").replace("\n", " ").strip()
+            explanation = finding["explanation"].replace("\r\n", " ").replace("\n", " ").strip()
+            lines.append(
+                f"  - `{finding['category']}` — evidence: {evidence!r}; "
+                f"explanation: {explanation}"
+            )
+    return "\n".join(lines) + "\n"
+
+
 def write_report(content: str, path: Path) -> None:
     """Write a rendered Markdown report to ``path``, creating parent dirs if needed."""
     path.parent.mkdir(parents=True, exist_ok=True)
