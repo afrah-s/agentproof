@@ -73,6 +73,65 @@ Actual output on the 19-case dataset (`data/cases.jsonl`: 5 policy lookups, 4 le
 
 **Caught 5 of 5 injected failures**
 
+## Results: LLM judge vs human labels
+
+Judge: `gpt-6-luna`, rubric `acd8ebe6`, open mode, temperature/reasoning
+set low. Metric: Cohen's kappa on `has_problem`, 95% bootstrap CI.
+"Rules" = the v1 deterministic scorers.
+
+| Set | Split | n | Judge κ (95% CI) | Rules κ | Missed problems | False alarms |
+|---|---|---|---|---|---|---|
+| Easy | dev  | 50 | 1.000 | 0.086 | 0 | 0 |
+| Easy | test | 60 | 0.932 (0.83–1.00) | 0.298 | 0 | 2 |
+| Hard | dev  | 20 | 0.802 (0.53–1.00) | 0.043 | 0 | 2 |
+| Hard | test | 20 | 0.700 (0.38–1.00) | 0.300 | 0 | 3 |
+
+- The judge missed no real problem in any run; all its errors were
+  false alarms.
+- Cost: about $0.0001 per judged trace (measured), roughly $0.01 per
+  100 traces.
+- Model choice: I fixed a rule in advance (use the cheaper model unless
+  the pricier one beats it by ~0.1 kappa on dev). `gpt-6.1-terra` scored
+  0.706 vs 0.802 for Luna on hard dev, so Luna was frozen. The CIs
+  overlap, so this is a tie on quality, not a win.
+- Test splits were run once each, after the model and rubric were frozen.
+
+### Error analysis
+All 7 false alarms across the four runs come from over-strictness about
+small extras or omissions: calling "paid leave days" unsupported when the
+tool returned only `days_left` (3 rows); flagging a soft "usually picks
+these up shortly" (1 row); flagging a dropped "full-time" qualifier (1 row);
+calling an answer "should be plenty for a trip" misleading (1 row); and one
+case where the answer already said approval wasn't checked. I did not
+change the rubric after seeing test results. A fix would need a new
+prompt version and a fresh split.
+
+### Limitations
+- Small samples (n = 20 on the hard set) and wide CIs. On hard test alone
+  the judge and rule intervals overlap.
+- Traces are synthetic (written by Antigravity), not from a production agent.
+- Labels were drafted by Claude as a second labeler and reviewed by me.
+  I first labeled 11 hard rows myself and differed from the draft on 5,
+  then adopted the draft under the rule that unsupported claims count as
+  problems. No independent second human labeler.
+- The rule-based comparison is partly by design: the sets include
+  honest-failure wordings the rules are known to get wrong.
+- Per-category recall rests on a handful of rows; indicative only.
+
+### Reproduce
+
+Set your API key in environment variables (`OPENAI_API_KEY` or `GEMINI_API_KEY`) or in a local `.env` file (see `.env.example`; never commit `.env`). Real environment variables take precedence over `.env`.
+
+```powershell
+# Easy set
+uv run --offline --no-sync agentproof calibrate --labels data/judge_labels.jsonl --split dev --mode open --judge-provider openai --judge-model gpt-6-luna
+uv run --offline --no-sync agentproof calibrate --labels data/judge_labels.jsonl --split test --mode open --judge-provider openai --judge-model gpt-6-luna --show-disagreements --out results/easy_test.md
+
+# Hard set
+uv run --offline --no-sync agentproof calibrate --labels data/judge_labels_hard.jsonl --split dev --mode open --judge-provider openai --judge-model gpt-6-luna
+uv run --offline --no-sync agentproof calibrate --labels data/judge_labels_hard.jsonl --split test --mode open --judge-provider openai --judge-model gpt-6-luna --show-disagreements --out results/hard_test.md
+```
+
 ## Failure modes
 
 | Failure type | Scorer | How it is detected |
