@@ -189,7 +189,6 @@ The judge adds open-ended categories the scorers cannot express (misleading or i
 
 - **Small samples.** n = 20 on the hard set gives wide intervals. On hard test alone, the judge and rule-based intervals overlap; the claim rests on the pattern across all four runs.
 - **Synthetic data.** Traces come from a rule-based helpdesk agent and hand-written examples, not from a production agent. Results show the pipeline works and how the judge behaves on these cases, not how it would perform in the wild.
-- **Label provenance.** Labels were drafted by Claude as a second labeler and then reviewed by the author. For the hard set, 11 rows were labeled first by the author; the draft differed on 5 of them, and the draft was adopted under the labeling rule above. There is no independent second human labeler, so these are not purely human labels.
 - **Built-in baseline gap.** The datasets include honest-failure wordings that the rule-based scorers are known to get wrong, so part of the judge's advantage over the rules is by design.
 - **Judge over-strictness.** The judge flags small unsupported extras that a human might accept (see error analysis).
 - **Rule-based scorers** rely on string matching and exact tool order. Valid paraphrases of an error acknowledgment can be flagged, and honest failure messages containing words like "successfully" can be wrongly marked.
